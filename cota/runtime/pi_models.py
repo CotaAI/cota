@@ -44,24 +44,30 @@ class PiModelObserver:
     async def begin(self, payload):
         self.last_error_type = None
         purpose = payload.get('purpose')
-        if purpose not in ('dialogue', 'compaction'):
+        if purpose not in ('dialogue', 'compaction', 'subagent'):
             raise ValueError('Unknown native model purpose')
         if self.active:
             raise ValueError('A native provider request is already active')
         metadata = {'request_id': uuid4().hex, 'request_sequence': self.recorder.next_request_sequence(),
                     'purpose': purpose, 'model': payload['model']}
+        if purpose == 'subagent':
+            metadata['parent_tool_event_id'] = payload['parent_tool_event_id']
         if purpose == 'dialogue':
             projection = payload.get('contextBudget', {}).get('image_projection')
             if projection:
                 metadata['image_projection'] = projection
-        await self.checkpoint()
+        # The parent tool start is already committed. Child requests carry
+        # diagnostics only, so startup needs no additional Store round trip.
+        if purpose != 'subagent':
+            await self.checkpoint()
         diagnostic = {**metadata, 'run_id': self.recorder.dst.execution.get('run_id'),
                       'started_at': time.time(), 'status': 'running'}
         if self.recorder.debug_enabled and purpose == 'dialogue':
             diagnostic['preparation'] = deepcopy(self.recorder.preparation)
             diagnostic['preparation']['context_budget'] = payload.get('contextBudget', {})
         self.active[metadata['request_id']] = (metadata, diagnostic, time.perf_counter())
-        await self.recorder.save_debug(metadata['request_id'], diagnostic)
+        if purpose != 'subagent':
+            await self.recorder.save_debug(metadata['request_id'], diagnostic)
         return {'request_id': metadata['request_id'], 'debug': self.recorder.debug_enabled}
 
     def _get(self, payload):
@@ -142,8 +148,10 @@ class PiModelObserver:
                      diagnostic['duration_ms'], diagnostic['error_type'])
         return {}
 
-    async def interrupt(self, error):
-        for request_id in list(self.active):
+    async def interrupt(self, error, *, parent_tool_event_id=None):
+        for request_id, (metadata, _, _) in list(self.active.items()):
+            if parent_tool_event_id is not None and metadata.get('parent_tool_event_id') != parent_tool_event_id:
+                continue
             await self.fail({'request_id': request_id,
                              'error_type': getattr(error, 'error_type', None) or type(error).__name__,
                              'error': str(error)})

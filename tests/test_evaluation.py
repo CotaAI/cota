@@ -423,6 +423,100 @@ def test_copy_keeps_static_databases_and_excludes_configured_live_store(tmp_path
     assert not (target / 'live.db').exists() and not (target / 'live.db-wal').exists()
 
 
+def test_eval_copy_resolves_relative_external_knowledge_from_the_original_bot(tmp_path):
+    from cota.evaluation.runner import prepare_copy
+    from cota.knowledge import KnowledgeSource
+
+    bot = configured_bot(tmp_path)
+    vault = bot.parent / 'vault'
+    vault.mkdir()
+    (vault / 'note.md').write_text('reference', encoding='utf-8')
+    folder = bot / 'knowledge'
+    folder.mkdir()
+    manifest = folder / 'KNOWLEDGE.md'
+    configuration = '---\nname: external\ndescription: Notes\nroot: ../vault\n---\n'
+    manifest.write_text(configuration, encoding='utf-8')
+    target = tmp_path / 'isolated' / 'copy'
+    prepare_copy(bot, target, bot / 'policy/eval')
+    assert KnowledgeSource.load(target).read('note')['text'] == 'reference'
+    assert manifest.read_text() == configuration
+
+
+def test_eval_copy_keeps_internal_delegate_path_and_resolves_external_delegate(tmp_path):
+    from cota.delegation import discover_delegates
+    from cota.evaluation.runner import prepare_copy
+    from cota.knowledge import KnowledgeSource
+
+    bot = configured_bot(tmp_path)
+    external = bot.parent / 'specialist'
+    embedded = bot / 'bots' / 'embedded'
+    internal = bot / 'specialist'
+    for directory in (external, embedded, internal):
+        directory.mkdir(parents=True)
+        (directory / 'agent.yml').write_text('{}\n')
+        (directory / 'endpoints.yml').write_text('{}\n')
+    (embedded / 'agent.yml').write_text(yaml.safe_dump({'environment': {
+        'type': 'machine', 'workspace': str(embedded / 'files'),
+    }}))
+    (embedded / 'endpoints.yml').write_text('base_store: {type: sql, dialect: sqlite, db: history.db}\n')
+    (embedded / 'history.db').write_bytes(b'previous executions')
+    (embedded / 'catalog.db').write_bytes(b'static catalog')
+    (embedded / 'policy/eval').mkdir(parents=True)
+    (embedded / 'policy/eval/data.yml').write_text('# judge rubric\n')
+    vault = tmp_path / 'vault'
+    vault.mkdir()
+    (vault / 'note.md').write_text('external reference')
+    (embedded / 'knowledge').mkdir()
+    (embedded / 'knowledge/KNOWLEDGE.md').write_text(
+        '---\nname: vault\ndescription: Notes\nroot: ../../../vault\n---\n')
+    references = {'external': {'path': '../../specialist'}, 'internal': {'path': str(internal)}}
+    for name, reference in references.items():
+        (bot / 'bots' / f'{name}.yml').write_text(yaml.safe_dump(reference))
+    target = tmp_path / 'isolated' / 'copy'
+    prepare_copy(bot, target, bot / 'policy/eval')
+
+    resolved = {spec.name: spec.path for spec in discover_delegates(target)}
+    assert resolved == {'external': external, 'internal': target / 'specialist', 'embedded': target / 'bots/embedded'}
+    assert not (resolved['embedded'] / 'history.db').exists()
+    assert not (resolved['embedded'] / 'policy/eval').exists()
+    assert (resolved['embedded'] / 'catalog.db').read_bytes() == b'static catalog'
+    assert yaml.safe_load((resolved['embedded'] / 'agent.yml').read_text())['environment']['workspace'] == 'files'
+    assert KnowledgeSource.load(resolved['embedded']).read('note')['text'] == 'external reference'
+    for name, reference in references.items():
+        assert yaml.safe_load((bot / 'bots' / f'{name}.yml').read_text()) == reference
+
+
+def test_eval_copy_rejects_workspace_outside_the_copied_tree_for_embedded_delegate(tmp_path):
+    from cota.evaluation.runner import prepare_copy
+
+    bot = configured_bot(tmp_path)
+    embedded = bot / 'bots' / 'embedded'
+    embedded.mkdir(parents=True)
+    (embedded / 'agent.yml').write_text('environment: {type: machine, workspace: ../../../files}\n')
+    (embedded / 'endpoints.yml').write_text('{}\n')
+    with pytest.raises(ValueError, match='workspace must be'):
+        prepare_copy(bot, tmp_path / 'copy', bot / 'policy/eval')
+
+
+def test_eval_bot_identity_tracks_embedded_delegate_models_without_their_credentials(tmp_path):
+    from cota.evaluation.runner import prepare_copy
+
+    bot = configured_bot(tmp_path)
+    embedded = bot / 'bots' / 'embedded'
+    embedded.mkdir(parents=True)
+    (embedded / 'agent.yml').write_text('{}\n')
+
+    def identity(model, key, name):
+        endpoints = {'llms': {'default': {'model': model, 'key': key}}}
+        (embedded / 'endpoints.yml').write_text(yaml.safe_dump(endpoints))
+        return prepare_copy(bot, tmp_path / name, bot / 'policy/eval')
+
+    baseline = identity('model-1', 'FIXTURE_SECRET_1', 'copy1')
+    assert baseline['hash'] == identity('model-1', 'FIXTURE_SECRET_2', 'copy2')['hash']
+    assert baseline['hash'] != identity('model-2', 'FIXTURE_SECRET_2', 'copy3')['hash']
+    assert 'FIXTURE_SECRET' not in json.dumps(baseline)
+
+
 def test_case_id_stays_stable_when_selecting_nested_file(tmp_path):
     root = save_cases(tmp_path)
     nested = root / 'nested'

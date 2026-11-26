@@ -24,6 +24,24 @@ test('service debug scopes reads without changing query pagination or session di
   assert.equal(debugRequestURL('sessions?after=a', base, 'selected').searchParams.has('session_id'), false);
   assert.equal(debugRequestURL('info', base).searchParams.has('session_id'), false);
 });
+test('the professional Bot view keeps its parent scope when reading events and exporting Policy', async () => {
+  const ui = viewerHarness(source, 'http://127.0.0.1/token/?session_id=parent%3Aone&delegation=tool-42', 'parent:one');
+  const poll = ui.viewer.poll();
+  ui.requests[0].reply({...info, session_id: 'delegate:child', multi_session: false});
+  await settle();
+  ui.requests[1].reply({events: [], after_sequence: 0});
+  await poll;
+
+  const [back, download] = ui.links('pause');
+  assert.equal(new URL(back.href).searchParams.get('session_id'), 'parent:one');
+  assert.equal(new URL(back.href).searchParams.has('delegation'), false);
+  assert.equal(new URL(download.href).pathname, '/token/api/annotation');
+  assert.equal(ui.requests[1].url.searchParams.get('after'), '0');
+  for (const url of [...ui.requests.map(request => request.url), new URL(download.href)]) {
+    assert.equal(url.searchParams.get('session_id'), 'parent:one');
+    assert.equal(url.searchParams.get('delegation'), 'tool-42');
+  }
+});
 test('diagnostic availability notices apply to model carriers and tool output', () => {
   const event = (type, payload) => ({type, payload});
   assert.equal(hasModelDiagnostics(event('bot_utter', {llm:{request_id:'q'}})), true);
@@ -39,7 +57,7 @@ test('diagnostic availability notices apply to model carriers and tool output', 
 
 // Exercise the real event handlers and request serialization without a browser.
 // Only the initial boot calls are replaced so tests can control each poll.
-function viewerHarness(script = source) {
+function viewerHarness(script = source, href = 'http://127.0.0.1/token/', session = 'A') {
   const nodes = new Map(), requests = [];
   const node = () => ({
     value: '', textContent: '', handlers: {}, children: [],
@@ -47,6 +65,7 @@ function viewerHarness(script = source) {
     addEventListener(kind, handler) { this.handlers[kind] = handler; },
     setAttribute() {},
     append(...children) { this.children.push(...children); },
+    after(...siblings) { this.siblings = siblings; },
     replaceChildren(...children) { this.children = children; },
   });
   const document = {
@@ -57,7 +76,7 @@ function viewerHarness(script = source) {
     querySelector: node, createElement: node, addEventListener() {},
   };
   const context = {
-    document, URL, AbortController, location: {href: 'http://127.0.0.1/token/'},
+    document, URL, AbortController, location: {href},
     setTimeout() { return 1; }, clearTimeout() {},
     fetch(url) {
       return new Promise(resolve => requests.push({url, reply(data) {
@@ -71,12 +90,13 @@ function viewerHarness(script = source) {
     'state() { return {selectedSession, cursor, ids: headers.map(row => row.event_id)}; }};',
   );
   runInNewContext(instrumented, context);
-  context.viewer.initialize('A');
-  const select = document.getElementById('session-select'); select.value = 'A';
+  context.viewer.initialize(session);
+  const select = document.getElementById('session-select'); select.value = session;
   return {viewer: context.viewer, requests, changeSession(id) {
     select.value = id; select.handlers.change();
   }, click(id) { document.getElementById(id).handlers.click(); },
-  text(id) { return document.getElementById(id).textContent; }, select};
+  text(id) { return document.getElementById(id).textContent; },
+  links(id) { return document.getElementById(id).siblings; }, select};
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));

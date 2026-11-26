@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 from fnmatch import fnmatchcase
 import math
+from os.path import relpath
 from pathlib import Path
 import shutil
 import tempfile
@@ -12,9 +13,12 @@ from uuid import uuid4
 
 from cota import __version__
 from cota.agent import Agent
+from cota.delegation import discover_delegates
+from cota.knowledge import KnowledgeSource
 from cota.llm import LLM
 from cota.message import Message
 from cota.templates import TEMPLATE_IGNORE
+from cota.retrieval.chunker import parse_frontmatter
 
 from .artifacts import read_results, write_json, write_results
 from .judge import JUDGE_VERSION, judge_turn
@@ -39,6 +43,11 @@ def model_identity(config):
     return {'type': config.get('type', 'openai'), 'model': config.get('model'), 'config_hash': digest(nonsecret)}
 
 
+def endpoint_identity(endpoints):
+    return {'models': {name: model_identity(value) for name, value in endpoints.get('llms', {}).items()},
+            'embeddings': {name: model_identity(value) for name, value in endpoints.get('embeddings', {}).items()}}
+
+
 def judge_resource(root):
     endpoints = read_yaml(Path(root) / 'endpoints.yml') or {}
     models = endpoints.get('llms', {})
@@ -53,16 +62,20 @@ def judge_resource(root):
 
 def prepare_copy(root, target, case_source):
     """Keep trained artifacts/resources, exclude evaluation answers and deployment state."""
-    source_endpoints = read_yaml(root / 'endpoints.yml') or {}
-    store = source_endpoints.get('base_store', {})
-    live_database = None
-    if store.get('dialect', '').startswith('sqlite') and store.get('db', 'cota.db') != ':memory:':
-        live_database = (root / store.get('db', 'cota.db')).resolve()
+    delegates = discover_delegates(root)
+    bot_directories = {root, *(spec.path for spec in delegates if spec.path.is_relative_to(root))}
+    live_databases = set()
+    for bot_directory in bot_directories:
+        source_endpoints = read_yaml(bot_directory / 'endpoints.yml') or {}
+        store = source_endpoints.get('base_store', {})
+        database = store.get('db', 'cota.db')
+        if store.get('dialect', '').startswith('sqlite') and database != ':memory:':
+            live_databases.add(str((bot_directory / database).resolve()))
 
     def ignore(directory, names):
         excluded = set(TEMPLATE_IGNORE(directory, names)) | {'.git', 'evaluations'}
         parent = Path(directory)
-        if parent == root / 'policy':
+        if parent.name == 'policy' and parent.parent in bot_directories:
             excluded.add('eval')
         for name in names:
             child = parent / name
@@ -70,37 +83,62 @@ def prepare_copy(root, target, case_source):
             # business fixtures and exclude only the configured runtime database.
             if any(fnmatchcase(name, pattern) for pattern in ('*.db', '*.db-*', '*.sqlite*')):
                 excluded.discard(name)
-            if live_database and (child.resolve() == live_database or
-                                  str(child.resolve()).startswith(str(live_database) + '-')):
-                excluded.add(name)
+            if live_databases:
+                resolved = str(child.resolve())
+                if any(resolved == database or resolved.startswith(database + '-') for database in live_databases):
+                    excluded.add(name)
             if child == case_source or child.is_symlink():
                 if child.is_symlink() and name not in excluded:
                     raise ValueError('Evaluation Bot copies do not support symlinked resources')
                 excluded.add(name)
         return excluded
     shutil.copytree(root, target, ignore=ignore)
-    config = read_yaml(target / 'agent.yml') or {}
-    if config.get('dialogue', {}).get('mode', 'direct') != 'direct':
+    source_config = read_yaml(target / 'agent.yml') or {}
+    if source_config.get('dialogue', {}).get('mode', 'direct') != 'direct':
         raise ValueError('This evaluation format supports direct conversations only')
-    workspace = config.get('environment', {}).get('workspace')
-    if workspace:
-        bound = (root / workspace).resolve()
-        if not bound.is_relative_to(root) or bound == root:
-            raise ValueError('Evaluation environment.workspace must be a subdirectory inside the Bot')
-        config['environment']['workspace'] = bound.relative_to(root).as_posix()
     # Hash the exact copied definition before substituting isolated persistence.
     files = {p.relative_to(target).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in sorted(target.rglob('*')) if p.is_file() and p.name != 'endpoints.yml'}
     endpoints = read_yaml(target / 'endpoints.yml') or {}
-    models = {name: model_identity(value) for name, value in endpoints.get('llms', {}).items()}
     # Provider/embedding/resource config affects behavior, but secrets must not enter artifacts.
-    identity = {'files': files, 'models': models, 'cota_version': __version__,
-                'embeddings': {k: model_identity(v) for k, v in endpoints.get('embeddings', {}).items()}}
+    identity = {'files': files, 'cota_version': __version__, **endpoint_identity(endpoints)}
+    local_endpoints = {spec.name: endpoint_identity(read_yaml(target / spec.path.relative_to(root) / 'endpoints.yml') or {})
+                       for spec in delegates if spec.path in bot_directories}
+    if local_endpoints:
+        identity['delegate_endpoints'] = local_endpoints
     identity['runtime_hash'] = source_identity()['runtime_hash']
     identity['hash'] = digest(identity)
     endpoints['base_store'] = {'type': 'sql', 'dialect': 'sqlite', 'db': 'workspace/evaluation.db'}
     import yaml
-    (target / 'agent.yml').write_text(yaml.safe_dump(config, allow_unicode=True), encoding='utf-8')
+    for delegate in delegates:
+        if delegate.reference is None:
+            continue
+        source = delegate.path
+        path = relpath(source, delegate.reference.parent) if source.is_relative_to(root) else str(source)
+        reference = target / delegate.reference.relative_to(root)
+        reference.write_text(yaml.safe_dump({'path': path}, allow_unicode=True), encoding='utf-8')
+    for bot_directory in bot_directories:
+        copied_bot = target / bot_directory.relative_to(root)
+        agent_config = copied_bot / 'agent.yml'
+        config = read_yaml(agent_config) or {}
+        workspace = config.get('environment', {}).get('workspace')
+        if workspace:
+            bound = (bot_directory / Path(workspace).expanduser()).resolve()
+            if not bound.is_relative_to(root) or bound == root:
+                raise ValueError(f'Evaluation environment.workspace must be a subdirectory inside the Bot: {bot_directory}')
+            config['environment']['workspace'] = relpath(bound, bot_directory)
+            agent_config.write_text(yaml.safe_dump(config, allow_unicode=True), encoding='utf-8')
+        knowledge = KnowledgeSource.load(bot_directory)
+        if knowledge is None:
+            continue
+        manifest = copied_bot / 'knowledge/KNOWLEDGE.md'
+        meta, body = parse_frontmatter(manifest.read_text(encoding='utf-8'))
+        if 'root' in meta:
+            # Keep sources inside the copied tree relative to their Bot.
+            meta['root'] = (relpath(knowledge.root, bot_directory) if knowledge.root.is_relative_to(root)
+                            else str(knowledge.root))
+            manifest.write_text('---\n' + yaml.safe_dump(meta, allow_unicode=True) + '---\n' + body,
+                                encoding='utf-8')
     (target / 'endpoints.yml').write_text(yaml.safe_dump(endpoints, allow_unicode=True), encoding='utf-8')
     return identity
 

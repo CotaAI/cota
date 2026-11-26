@@ -88,12 +88,12 @@ class PiTraceRecorder:
             diagnostic['event_id'] = event.event_id
             await self.save_debug(event.payload['llm']['request_id'], diagnostic)
 
-    def tool_source(self, call_id):
+    def tool_source(self, call_id, tool=None):
         event = next((e for e in reversed(self.dst.events) if e.type == 'tool_started'
                       and e.run_id == self.dst.execution.get('run_id')
-                      and e.payload['tool_call_id'] == call_id), None)
+                      and e.payload['tool_call_id'] == call_id and (tool is None or e.tool == tool)), None)
         if event is None:
-            raise ValueError('Tool-generated bot requires its tool_started source')
+            raise ValueError('Tool operation requires its tool_started source')
         return event.event_id
 
     @property
@@ -110,16 +110,20 @@ class PiTraceRecorder:
         self.dst.append_event(event)
         return event
 
-    def result(self, call_id, tool, arguments, raw_result, model_result, *, source='cota', executed=True, resource=None, context=None):
+    def result(self, call_id, tool, arguments, raw_result, model_result, *, source='cota', executed=True,
+               resource=None, context=None, debug=None):
         started_at = self._tool_started_at.get(call_id)
         # From receipt of Pi's start notification to the prepared result, before
         # its checkpoint. Includes bridging/start persistence, not result saving.
         duration_ms = (perf_counter() - started_at) * 1000 if started_at is not None else None
         self.require_started(call_id, tool, arguments)
         status = 'blocked' if not executed else 'error' if model_result.get('isError') else 'success'
-        result = self.record('tool_result', result_payload(
+        payload = result_payload(
             tool, call_id, raw_result, content=model_result['content'], status=status,
-            duration_ms=duration_ms, resource=resource, context=context), source=source)
+            duration_ms=duration_ms, resource=resource, context=context)
+        if debug and self.debug_enabled:
+            payload['debug'] = debug
+        result = self.record('tool_result', payload, source=source)
         # Pi's details are protocol acknowledgement data, not another persisted
         # copy of the business result. A digest also validates repeated end callbacks.
         self._tool_reply_hashes[call_id] = reply_digest(model_result)
@@ -133,12 +137,14 @@ class PiTraceRecorder:
             raise ValueError('Tool result requires its matching tool_started')
         return start
 
-    def observe(self, event):
+    def observe(self, event, *, delegation=None):
         """Tool phases share a call ID; message context is projected from durable facts."""
         kind = event['type']
         if kind == 'tool_execution_start':
             call_id = event['toolCallId']
             payload = {'tool_call_id': call_id, 'tool': event['toolName'], 'arguments': event['args']}
+            if delegation is not None:
+                payload['delegation'] = delegation
             if 'requestedArgs' in event and not _same(event['requestedArgs'], event['args']):
                 payload['requested_arguments'] = event['requestedArgs']
             pending = self._pending_model

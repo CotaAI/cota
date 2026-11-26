@@ -27,6 +27,9 @@ def bundle(tmp_path):
     (vendor / 'image-context.mjs').write_text('images')
     (vendor / 'model.mjs').write_text('model')
     (vendor / 'output.mjs').write_text('output')
+    (vendor / 'knowledge.mjs').write_text('knowledge')
+    (vendor / 'subagent.mjs').write_text('subagent')
+    (vendor / 'signals.mjs').write_text('signals')
     coding = vendor / 'node_modules/@earendil-works/pi-coding-agent'
     coding.mkdir(parents=True)
     (coding / 'package.json').write_text(json.dumps({'version': '1.4.0'}))

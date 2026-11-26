@@ -21,8 +21,10 @@ class ToolResultEvent(Event):
             raise ValueError('tool_result requires result')
         if p.get('status') not in ('success', 'error', 'blocked'):
             raise ValueError('Invalid tool_result status')
-        if set(p) - {'tool_call_id', 'tool', 'status', 'result', 'content', 'duration_ms', 'resource', 'context'}:
+        if set(p) - {'tool_call_id', 'tool', 'status', 'result', 'content', 'duration_ms', 'resource', 'context', 'debug'}:
             raise ValueError('Unexpected tool_result fields; arguments belong on tool_started')
+        if 'debug' in p and not isinstance(p['debug'], dict):
+            raise ValueError('tool_result debug must be an object')
         if 'content' in p:
             blocks = p['content']
             if not isinstance(blocks, list) or any(not isinstance(b, dict) or not isinstance(b.get('type'), str) for b in blocks):

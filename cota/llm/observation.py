@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 _scope = ContextVar('cota_model_trace', default=None)
 _active = ContextVar('cota_model_call', default=None)
-_purpose = ContextVar('cota_model_purpose', default='dialogue')
+_purpose = ContextVar('cota_model_purpose', default=('dialogue', None))
 
 
 @contextmanager
@@ -27,8 +27,8 @@ def model_trace(recorder, checkpoint):
 
 
 @contextmanager
-def model_purpose(purpose):
-    token = _purpose.set(purpose)
+def model_purpose(purpose, *, parent_tool_event_id=None):
+    token = _purpose.set((purpose, parent_tool_event_id))
     try:
         yield
     finally:
@@ -42,7 +42,10 @@ async def observe_model_call(callback, request, *, llm=None):
     recorder, checkpoint = scope
     run_id = recorder.dst.execution.get('run_id')
     ordinal = recorder.next_request_sequence()
-    metadata = {'request_id': uuid4().hex, 'request_sequence': ordinal, 'purpose': _purpose.get(), 'model': llm}
+    purpose, parent_tool_event_id = _purpose.get()
+    metadata = {'request_id': uuid4().hex, 'request_sequence': ordinal, 'purpose': purpose, 'model': llm}
+    if parent_tool_event_id:
+        metadata['parent_tool_event_id'] = parent_tool_event_id
     if metadata['purpose'] == 'dialogue':
         if recorder.image_projection:
             metadata['image_projection'] = recorder.image_projection

@@ -20,6 +20,7 @@ from cota.message import Message
 from cota.store import Store
 from cota.dst import DST
 from cota.events import UserUtterEvent
+from cota.events.utils.delegation import is_delegated_session
 from cota.inputs import input_event_id
 
 if TYPE_CHECKING:
@@ -38,6 +39,8 @@ def _serialized_turn(method):
         message = method_signature.bind(self, *args, **kwargs).arguments[input_name]
         key = (message if isinstance(message, str) else
                message.session_key if isinstance(message, InboundMessage) else message.session_id)
+        if is_delegated_session(key):
+            raise ValueError('A delegated session belongs to execution inspection')
         async with self._turn_lock, self.store.session_lock(key):
             if isinstance(message, str):
                 return await method(self, *args, **kwargs)

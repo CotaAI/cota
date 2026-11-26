@@ -11,25 +11,45 @@ class ModelDiagnosticsUnavailable(LookupError):
 
 
 class Inspector:
-    def __init__(self, agent, session_id=None, live_tracker=None):
+    def __init__(self, agent, session_id=None, live_tracker=None, *, delegation=None):
         self.agent = agent
         self.store = agent.store
         self.session_id = session_id
         self.live_tracker = live_tracker or (lambda: None)
         self.bot_name = agent.name
+        self.delegation = delegation
         self.log_path = str(Path(agent.workspace_path) / 'debug' / 'execution.log')
 
     async def info(self):
         metadata = await self.store.session_metadata(self.session_id) if self.session_id else None
-        return {'bot': self.bot_name, 'session_id': self.session_id,
+        progress = await self.store.execution_progress(self.session_id) if self.session_id else None
+        return {'bot': self.delegation['bot'] if self.delegation else self.bot_name, 'session_id': self.session_id,
                 'store': type(self.store).__name__, 'metadata': metadata,
-                'progress': await self.store.execution_progress(self.session_id) if self.session_id else None,
+                'progress': progress,
+                **({'delegation': self.delegation} if self.delegation else {}),
                 'log_path': self.log_path}
 
     def for_session(self, session_id):
         if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 255:
             raise ValueError('session_id must contain 1–255 characters')
         return Inspector(self.agent, session_id)
+
+    async def for_delegation(self, tool_event_id):
+        if not self.session_id or not isinstance(tool_event_id, str) or not 0 < len(tool_event_id) <= 255:
+            raise ValueError('A parent session and tool event ID are required')
+        event = await self.store.event_by_id(self.session_id, tool_event_id)
+        ref = event['payload'].get('delegation') if event and event['type'] == 'tool_started' else None
+        if ref is None:
+            raise LookupError('Delegation not found in this session')
+        return Inspector(self.agent, ref['session_id'], delegation=ref)
+
+    async def annotation(self):
+        from cota.annotation_files import export_worksheet, worksheet_text
+
+        dst = await self.store.load(self.session_id)
+        if dst is None or not dst.events:
+            raise LookupError('No conversation is available for annotation')
+        return worksheet_text(export_worksheet(dst))
 
     async def deliveries(self, after=0, limit=100):
         """Inspect bounded delivery rows referenced by persisted Bot facts."""

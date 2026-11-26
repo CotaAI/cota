@@ -2,6 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {runAgent} from './engine.mjs';
+import {nativeModel, nativeStream} from './model.mjs';
+import {resolveContextModel} from './context.mjs';
+import {createKnowledgeTool} from './knowledge.mjs';
+import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 
 const user = {role:'user', content:'hello', timestamp:1, cotaEventId:'user-1'};
 const schema = {type:'function',function:{name:'act',description:'act',parameters:{type:'object',properties:{n:{type:'number'}},required:['n']}}};
@@ -460,4 +464,82 @@ test('deadline error type survives an unacknowledged failure observation', async
   f.options.provider.timeoutSeconds = .1;
   const rpc = async (method, payload) => method === 'model_failed' ? new Promise(() => {}) : f.rpc(method, payload);
   await assert.rejects(runAgent(f.options, rpc), error => error.code === 'model_error' && error.error_type === 'TimeoutError');
+});
+
+test('cancelling native model startup stops waiting for its bridge acknowledgment', async () => {
+  const controller = new AbortController();
+  const {promise: ack, resolve: release} = Promise.withResolvers();
+  const {promise: entered, resolve: started} = Promise.withResolvers();
+  const calls = [];
+  const waiting = nativeStream({model: resolveContextModel(), provider: {}, context: {messages: []},
+    purpose: 'subagent', signal: controller.signal, rpc: async method => {
+      calls.push(method);
+      started();
+      return ack;
+    }}).then(() => 'returned', error => error.name);
+  try {
+    await entered;
+    controller.abort();
+    assert.equal(await Promise.race([waiting, delay(100).then(() => 'blocked')]), 'AbortError');
+  } finally {
+    release({request_id: 'late', debug: false});
+  }
+  await waiting;
+  assert.deepEqual(calls, ['model_begin']);
+});
+
+test('cancellation during completion acknowledgment sends one native terminal event', async t => {
+  const f = await fixture(t, async (_req, res) => done(res));
+  const provider = f.options.provider;
+  const model = nativeModel(resolveContextModel(), provider);
+  const controller = new AbortController();
+  const {promise: ack, resolve: release} = Promise.withResolvers();
+  const terminal = [];
+  const stream = await nativeStream({model, provider, context: {messages: [user]}, purpose: 'subagent',
+    signal: controller.signal, rpc: async (method, payload) => {
+      if (method === 'model_complete' || method === 'model_failed') terminal.push(method);
+      if (method === 'model_complete') {
+        controller.abort();
+        await ack;
+        return {};
+      }
+      return f.rpc(method, payload);
+    }});
+  try {
+    const result = await stream.result();
+    assert.equal(result.stopReason, 'aborted');
+    assert.deepEqual(terminal, ['model_complete']);
+  } finally {
+    release();
+  }
+});
+
+test('cancelling a knowledge tool frees the delegated Agent before a slow read returns', async () => {
+  const model = resolveContextModel();
+  const controller = new AbortController();
+  const {promise: entered, resolve: started} = Promise.withResolvers();
+  const {promise: read, resolve: release} = Promise.withResolvers();
+  let timeoutMs;
+  const tool = createKnowledgeTool({model, source: {}, dispatch: async (_id, _name, _args, budget) => {
+    timeoutMs = budget?.timeoutMs;
+    started();
+    return read;
+  }, stream: () => {
+    const stream = createAssistantMessageEventStream();
+    stream.push({type: 'done', reason: 'toolUse', message: {
+      ...user, role: 'assistant', stopReason: 'toolUse', model: model.id, api: model.api, provider: model.provider,
+      content: [{type: 'toolCall', id: 'read', name: 'read_note', arguments: {path: 'note.md'}}],
+    }});
+    return stream;
+  }});
+  const running = tool.execute('knowledge', {query: 'read'}, controller.signal).then(() => 'returned', error => error.name);
+  try {
+    await entered;
+    controller.abort();
+    assert.equal(await Promise.race([running, delay(100).then(() => 'blocked')]), 'AbortError');
+    assert(timeoutMs > 0 && timeoutMs <= 45000);
+  } finally {
+    release({content: [], details: {}});
+    await running;
+  }
 });

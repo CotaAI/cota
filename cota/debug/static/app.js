@@ -7,7 +7,9 @@ export function hasModelDiagnostics(event) {
 
 export function debugRequestURL(path, base, sessionId = null) {
   const url = new URL('api/' + path, base);
+  const delegation = new URL(base).searchParams.get('delegation');
   if (sessionId && !url.pathname.endsWith('/sessions')) url.searchParams.set('session_id', sessionId);
+  if (delegation) url.searchParams.set('delegation', delegation);
   return url;
 }
 
@@ -39,7 +41,8 @@ function boot() {
   let cursor = 0, selectedSequence = null, activeTab = 'events', metadataRun = null;
   let visibleCount = 100, busy = false, pending = null, paused = false, timer;
   let copyValue = null, stateSource = 'stored', detailVersion = 0;
-  let selectedSession = null, multiSession = false, sessionsLoaded = false, sessionCursor = null;
+  let selectedSession = new URL(location.href).searchParams.get('session_id');
+  let multiSession = false, sessionsLoaded = false, sessionCursor = null;
   let sessionVersion = 0, selectedRequest = null, requestRecord = null, requestStatusNode = null;
   const typeClasses = {user_utter:'type-user', bot_utter:'type-bot', run_started:'type-run',
     run_finished:'type-run', tool_started:'type-tool', tool_result:'type-tool',
@@ -223,6 +226,14 @@ function boot() {
       ? '来源：Store 已提交事件；debug 为关联诊断的只读展示，不写入事件或参与 DST 恢复。'
       : '来源：Store 已提交事件', 'meta'));
     eventLinks(event);
+    if (event.type === 'tool_started' && event.payload.delegation) {
+      const url = new URL(location.href);
+      url.searchParams.set('delegation', event.event_id);
+      if (selectedSession) url.searchParams.set('session_id', selectedSession);
+      const link = element('a', '查看专业 Bot 执行', 'notice');
+      link.href = url.href; link.target = '_blank'; link.rel = 'noopener';
+      body.append(link);
+    }
     if (hasModelDiagnostics(event) && !event.debug) body.append(notice(
       '没有模型请求详情。该次调用可能未开启 Debug，或关联记录尚未保存。'));
     body.append(jsonView(event));
@@ -441,6 +452,15 @@ function boot() {
     $('connection').textContent = paused ? '已暂停 · 可继续查详情' : '正在连接';
     $('connection-dot').classList.toggle('off', paused); if (!paused) poll();
   });
+  if (new URL(location.href).searchParams.has('delegation')) {
+    const link = element('a', '下载 Policy 草稿', 'notice');
+    link.href = debugRequestURL('annotation', location.href, selectedSession).href;
+    const parentURL = new URL(location.href);
+    parentURL.searchParams.delete('delegation');
+    const back = element('a', '主 Bot 执行', 'notice');
+    back.href = parentURL.href;
+    $('pause').after(back, link);
+  }
   $('search').addEventListener('input', renderEvents);
   $('session-select').addEventListener('change', () => {
     const id = $('session-select').value;

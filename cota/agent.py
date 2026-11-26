@@ -15,7 +15,8 @@ from cota.processor import Processor
 from cota.store import Store
 from cota.llm import LLM
 from cota.config import validate_bot_config
-from cota.knowledge import KnowledgeIndex, KnowledgeTool
+from cota.delegation import DelegatedBotTool, discover_delegates
+from cota.knowledge import KnowledgeSource
 from cota.policy.index import PolicyIndex
 from cota.policy.tool import PolicyTool
 from cota.retrieval.embedding import EmbeddingClient
@@ -64,7 +65,7 @@ class Agent:
         self._tool_registry: Optional[ToolRegistry] = None
         self._files = file_storage
         self._embedding_clients: Dict[str, EmbeddingClient] = {}
-        self._knowledge_index = None
+        self.knowledge = None
         self._policy_index = None
 
     @property
@@ -81,6 +82,8 @@ class Agent:
         cls,
         path: Text,
         store: Optional[Store] = None,
+        *,
+        delegate_of: Optional[Text] = None,
     ) -> "Agent":
         logger.debug(f"Loading agent config from path: {path}")
 
@@ -96,6 +99,14 @@ class Agent:
         dialogue = agent_config.get("dialogue", {})
         validate_runtime_selection(dialogue)
         user_proxy = agent_config.get("user_proxy", {})
+        deploy = agent_config.get('deploy', DEFAULT_DEPLOY)
+        environment = ExecutionEnvironment.for_deployment(deploy, agent_config.get('environment', {}), base_path=path)
+        delegates = discover_delegates(path)
+        if delegate_of is not None:
+            if delegates or dialogue.get('mode', 'direct') != 'direct' or dialogue.get('use_proxy_user'):
+                raise ValueError('A delegated Bot must use direct dialogue without proxying or further delegates')
+            if delegate_of == 'service' and environment.type != 'none':
+                raise ValueError('A service Bot cannot delegate to an unrestricted machine environment')
 
         # Skill-based business cases
         policy_dir = os.path.join(path, 'policy')
@@ -104,7 +115,7 @@ class Agent:
         # Resolve file-backed SQLite paths relative to this Bot, not the CLI's
         # working directory. Store and user memory must use the same path.
         store_config = endpoints_config.get("base_store", {})
-        if (store_config.get("type", "").lower() == "sql"
+        if (delegate_of is None and store_config.get("type", "").lower() == "sql"
                 and store_config.get("dialect", "mysql+pymysql").startswith("sqlite")):
             database = store_config.get("db", "cota.db")
             if database != ":memory:":
@@ -128,9 +139,7 @@ class Agent:
             llms[llm_name] = LLM(config)
             llms[llm_name].name = llm_name
 
-        # Knowledge — auto-discover from knowledge/ directory
-        knowledge_dir = os.path.join(path, 'knowledge')
-        knowledge_index = KnowledgeIndex.build(knowledge_dir) if os.path.isdir(knowledge_dir) else None
+        knowledge = KnowledgeSource.load(path)
 
         # Embeddings
         embedding_clients = {}
@@ -144,7 +153,7 @@ class Agent:
             })
 
         # User memory
-        user_memory = create_user_memory(endpoints_config)
+        user_memory = create_user_memory(endpoints_config) if delegate_of is None else None
 
         # Workspace
         workspace_path = os.path.abspath(os.path.join(path, "workspace"))
@@ -165,24 +174,23 @@ class Agent:
             llms=llms,
             dialogue=dialogue,
             user_proxy=user_proxy,
-            deploy=agent_config.get('deploy', DEFAULT_DEPLOY),
-            environment=ExecutionEnvironment.for_deployment(
-                agent_config.get('deploy', DEFAULT_DEPLOY), agent_config.get('environment', {}), base_path=path),
+            deploy=deploy,
+            environment=environment,
         )
 
         agent.config_path = path
         agent.workspace_path = workspace_path
         agent._tool_registry = tool_registry
-        if knowledge_index:
-            tool_registry.register(KnowledgeTool(knowledge_index, agent))
         if policy_index:
             tool_registry.register(PolicyTool(policy_index, agent))
+        for spec in delegates:
+            tool_registry.register(DelegatedBotTool(spec, deploy))
         skill_dir = os.path.abspath(os.path.join(path, 'skills'))
         agent.skill_paths = [skill_dir] if os.path.isdir(skill_dir) else []
         agent.user_memory = user_memory
         agent._image_endpoints = image_endpoints
         agent._embedding_clients = embedding_clients
-        agent._knowledge_index = knowledge_index
+        agent.knowledge = knowledge
         agent._policy_index = policy_index
 
         return agent
@@ -213,18 +221,15 @@ class Agent:
         return self._embedding_clients.get(name)
 
     async def init_embeddings(self):
-        """Attach vector indexes to knowledge/policy where embedding is configured."""
-        for index, attr in [(self._knowledge_index, 'embedding'), (self._policy_index, 'embedding')]:
-            if index is None:
-                continue
-            emb_name = getattr(index.manifest, attr, None)
-            if emb_name is None:
-                continue
-            client = self.embedding_client(emb_name)
-            if client is None:
-                logger.warning(f'Embedding client {emb_name!r} not found in endpoints')
-                continue
-            await index.attach_embeddings(client, self.config_path)
+        """Attach the optional Policy vector index."""
+        index = self._policy_index
+        if index is None or index.manifest.embedding is None:
+            return
+        client = self.embedding_client(index.manifest.embedding)
+        if client is None:
+            logger.warning('Embedding client %r not found in endpoints', index.manifest.embedding)
+            return
+        await index.attach_embeddings(client, self.config_path)
 
     async def async_setup(self):
         """Idempotent async resource initialization. Call once after load_from_path."""

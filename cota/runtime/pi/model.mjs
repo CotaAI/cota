@@ -2,6 +2,7 @@
 import {stream as streamCompletions} from '@earendil-works/pi-ai/api/openai-completions';
 import {createAssistantMessageEventStream, isContextOverflow} from '@earendil-works/pi-ai';
 import {PublicTextGuard} from './output.mjs';
+import {waitForSignal} from './signals.mjs';
 
 export function nativeModel(model, provider) {
   return {...model, id: provider.model || model.id, name: provider.model || model.id,
@@ -22,8 +23,8 @@ function safeError(error, provider) {
 export async function nativeStream({model, provider, context, purpose = 'dialogue',
   contextBudget, maxTokens = model.maxTokens, streamOptions = {}, toolChoice, rpc, signal,
   notify = async () => {}, onComplete = () => {}}) {
-  const {request_id, debug} = await rpc('model_begin', {purpose, model: model.id,
-    ...(contextBudget ? {contextBudget} : {})});
+  const {request_id, debug} = await waitForSignal(signal, () => rpc('model_begin', {purpose, model: model.id,
+    ...(contextBudget ? {contextBudget} : {})}));
   const output = createAssistantMessageEventStream();
   output.requestId = request_id;
   const began = performance.now();
@@ -48,7 +49,7 @@ export async function nativeStream({model, provider, context, purpose = 'dialogu
   const publicText = new PublicTextGuard();
   const notification = phase => visible ? notify('stream', {request_id, phase}) : Promise.resolve();
   void (async () => {
-    let partial, overflow = false;
+    let partial, overflow = false, completionSent = false;
     try {
       await bounded(notification('start'));
       controller.signal.throwIfAborted();
@@ -105,6 +106,9 @@ export async function nativeStream({model, provider, context, purpose = 'dialogu
           const message = event.message;
           transport.response_ready_ms = Math.round(performance.now() - began);
           if (transport.attempts.length) transport.attempts.at(-1).status = 'completed';
+          // Once submitted, Python owns this request's terminal transition,
+          // even if cancellation interrupts the acknowledgment.
+          completionSent = true;
           await bounded(rpc('model_complete', {request_id, message, duration_ms: Math.round(performance.now() - began), transport}));
           const accepted = await bounded(onComplete(message)) ?? message;
           const tail = publicText.finish();
@@ -120,9 +124,11 @@ export async function nativeStream({model, provider, context, purpose = 'dialogu
       const attempt = transport.attempts.at(-1);
       if (attempt && !['http_error', 'completed'].includes(attempt.status))
         Object.assign(attempt, {status: controller.signal.aborted ? 'interrupted' : 'failed', error_type});
-      const failure = rpc('model_failed', {request_id, error_type, error: message,
-        duration_ms: Math.round(performance.now() - began), transport});
-      try {await bounded(failure);} catch { /* Cota also finalizes outstanding observations when the run ends. */ }
+      if (!completionSent) {
+        const failure = rpc('model_failed', {request_id, error_type, error: message,
+          duration_ms: Math.round(performance.now() - began), transport});
+        try {await bounded(failure);} catch { /* Cota also finalizes outstanding observations when the run ends. */ }
+      }
       try {await bounded(notification('error'));} catch { /* The bridge may already be disconnected. */ }
       output.push({type: 'error', reason: controller.signal.aborted ? 'aborted' : 'error', error: {
         ...partial, role: 'assistant', content: [], cotaModelError: !signal?.aborted, cotaErrorType: error_type,

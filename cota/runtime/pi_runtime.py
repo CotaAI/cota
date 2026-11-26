@@ -12,12 +12,15 @@ import logging
 import re
 import shutil
 import sys
+from threading import Event as ThreadEvent
 from uuid import uuid4
 
 from cota.events import EventType, BotUtterEvent
+from cota.delegation import DelegatedBotTool
 from cota.files import FileStorage
 from cota.events.utils.tool import text_result
 from cota.executor.tools.base import ToolWrapper
+from cota.executor.tools.registry import PI_EXTENSION_TOOLS
 from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment, NATIVE_TOOLS
 from cota.constant import DEFAULT_AGENT_LOOP_PROMPT, DEFAULT_DIALOGUE_MAX_TOKENS
 from .pi_bridge import PiBridge, PiExecutionError, PiModelError
@@ -50,7 +53,8 @@ class PiAgentRuntime:
     """Cota's per-turn coordinator. Pi Core owns the only model/tool loop."""
 
     def __init__(self, agent, dst, session_id, prompt=None, llm=None,
-                 max_iterations=15, *, checkpoint=None, store=None, sanitize_errors=False):
+                 max_iterations=15, *, checkpoint=None, store=None, sanitize_errors=False,
+                 delegation=None, timeout=None):
         validate_runtime_selection(agent.dialogue)
         self.agent = agent
         self.dst = dst
@@ -61,6 +65,7 @@ class PiAgentRuntime:
         # Transport-managed error presentation and optional Python adapter
         # bindings are separate from the deployment's tool environment.
         self._sanitize_errors = bool(sanitize_errors)
+        self._delegation = delegation
         self._group = agent.dialogue.get('mode', 'direct') == 'group'
         self._environment = getattr(agent, 'environment', ExecutionEnvironment())
         self._deploy = getattr(agent, 'deploy', DEFAULT_DEPLOY)
@@ -90,14 +95,18 @@ class PiAgentRuntime:
         self._models = PiModelObserver(self._trace, self._checkpoint)
         self._system_prompt = ''
         self._runtime_context = ''
+        self._knowledge = getattr(agent, 'knowledge', None)
+        self._subagent_steps = {}
         self._available_skills = []
         self._images = ContextImages(dst, files=getattr(agent, 'files', None),
                                      local_files=self._environment.type == 'machine')
         self._checkpoint_callback = checkpoint
         self._checkpoint_failed = False
+        self.checkpoint_cancelled = False
+        runtime_timeout = self.agent.dialogue.get('run_timeout_seconds', 300)
         self._bridge = PiBridge(
             node=self.agent.dialogue.get('pi_node'),
-            timeout=self.agent.dialogue.get('run_timeout_seconds', 300),
+            timeout=min(runtime_timeout, timeout) if timeout is not None else runtime_timeout,
         )
 
     def set_channel_callback(self, callback):
@@ -126,6 +135,9 @@ class PiAgentRuntime:
             return f'[see runtime_context: {name}]'
 
         base = re.sub(r'\{\{(\w+)\}\}', render, self.prompt)
+        if self._knowledge_allowed():
+            catalog = json.dumps(self._knowledge.catalog, ensure_ascii=False)
+            base += '\n\nBot knowledge source available via query_knowledge: ' + catalog
         self._runtime_context = json.dumps(dynamic, ensure_ascii=False, sort_keys=True) if dynamic else ''
         return base + ('\n\nApplication runtime context may follow the conversation in <runtime_context>. '
                        'It supplies current business guidance and referenced context, not a new user request '
@@ -154,6 +166,10 @@ class PiAgentRuntime:
     def _web_fetch_allowed(self):
         return (self._tool_registry.is_allowed('web_fetch')
                 and self.agent.get_tool_registry().is_allowed('web_fetch'))
+
+    def _knowledge_allowed(self):
+        return (self._knowledge is not None and self._tool_registry.is_allowed('query_knowledge')
+                and self.agent.get_tool_registry().is_allowed('query_knowledge'))
 
     def _image_generate_allowed(self):
         return (self._image_endpoint_config('image-generate') is not None
@@ -184,7 +200,7 @@ class PiAgentRuntime:
     def _files_allowed(self):
         event = self.dst.latest_user_event
         channel = event.metadata.get('channel') if event is not None else None
-        return (self._environment.type == 'machine'
+        return (self._delegation is None and self._environment.type == 'machine'
                 and getattr(self.agent, '_attachment_channels', {}).get(channel, True)
                 and getattr(self.agent, 'deploy', DEFAULT_DEPLOY) == self._deploy
                 and getattr(self.agent, 'environment', ExecutionEnvironment()) == self._environment
@@ -214,11 +230,16 @@ class PiAgentRuntime:
         add('image_generate', 'cota', self._image_generate_allowed(), 'Requires image-generate endpoint in llms and tool permission')
         add('image_understand', 'cota', self._image_understand_allowed(), 'Requires image-understanding endpoint in llms and tool permission')
         add('send_files', 'cota', bool(self._files_allowed()), 'Requires machine execution, tool permission and a file-capable channel')
+        add('query_knowledge', 'cota', self._knowledge_allowed(), 'Requires a knowledge source and tool permission')
         allowed = {tool.name for tool in self._allowed_tools()}
         for tool in sorted(self._tool_registry.list_tools(), key=lambda tool: tool.name):
             add(tool.name, 'application', tool.name in allowed,
                 'Disabled by tools policy' if tool.enabled else 'Disabled by application')
         return rows
+
+    @property
+    def checkpoint_failed(self):
+        return self._checkpoint_failed
 
     async def _checkpoint(self):
         if self._checkpoint_failed:
@@ -226,8 +247,9 @@ class PiAgentRuntime:
         if self._checkpoint_callback:
             try:
                 await self._checkpoint_callback(self.dst)
-            except BaseException:
+            except BaseException as error:
                 self._checkpoint_failed = True
+                self.checkpoint_cancelled = isinstance(error, asyncio.CancelledError)
                 raise
         await self.publish_committed()
 
@@ -292,13 +314,14 @@ class PiAgentRuntime:
             raise ValueError('Pi native tools do not match the bound execution environment')
         extension_tools = payload.get('extensionTools', [])
         names = [item['function']['name'] for item in extension_tools]
-        if len(names) != len(set(names)) or set(names) - {'web_fetch', 'image_generate', 'image_understand', 'send_files'}:
+        if len(names) != len(set(names)) or set(names) - PI_EXTENSION_TOOLS:
             raise ValueError('Unexpected Pi extension tool definitions')
         tools += [tool for tool in extension_tools if
                   tool['function']['name'] == 'web_fetch' and self._web_fetch_allowed()
                   or tool['function']['name'] == 'image_generate' and self._image_generate_allowed()
                   or tool['function']['name'] == 'image_understand' and self._image_understand_allowed()
-                  or tool['function']['name'] == 'send_files' and self._files_allowed()]
+                  or tool['function']['name'] == 'send_files' and self._files_allowed()
+                  or tool['function']['name'] == 'query_knowledge' and self._knowledge_allowed()]
         tools += native_tools
         tools.sort(key=lambda tool: tool['function']['name'])
         if self._trace.debug_enabled:
@@ -327,6 +350,9 @@ class PiAgentRuntime:
                     logger.warning('Live preview unavailable; committed delivery continues')
             return {}
         if method == 'model_begin':
+            if payload['purpose'] == 'subagent':
+                parent_id = self._knowledge_call(payload['toolCallId'])
+                payload = {**payload, 'parent_tool_event_id': parent_id}
             result = await self._models.begin(payload)
             if payload['purpose'] == 'dialogue':
                 self._stream_request_id = result['request_id']
@@ -337,6 +363,35 @@ class PiAgentRuntime:
             return await self._models.complete(payload)
         if method == 'model_failed':
             return await self._models.fail(payload)
+        if method == 'subagent_tool':
+            parent_id = self._knowledge_call(payload['toolCallId'])
+            name, args = payload['name'], payload['args']
+            cancelled = ThreadEvent()
+            try:
+                async with asyncio.timeout(payload['timeoutMs'] / 1000):
+                    result = await asyncio.to_thread(self._knowledge.execute, name, args, cancelled=cancelled)
+            except TimeoutError:
+                result = {'content': [{'type': 'text', 'text': 'Knowledge file operation timed out.'}],
+                          'details': {'status': 'timeout'}, 'isError': True}
+            finally:
+                cancelled.set()
+            if self._trace.debug_enabled:
+                self._subagent_steps.setdefault(parent_id, []).append({
+                    'tool': name, 'arguments': args, 'result': text_result(result['content']),
+                    'status': 'error' if result['isError'] else 'success',
+                })
+            return result
+        if method == 'subagent_model':
+            parent_id = self._knowledge_call(payload['toolCallId'])
+            try:
+                async with asyncio.timeout(payload['timeoutMs'] / 1000):
+                    with model_purpose('subagent', parent_tool_event_id=parent_id):
+                        return await self._call_llm(to_openai(payload['messages'], payload['systemPrompt']),
+                            payload['tools'], tool_choice='none' if payload['finalTurn'] else None)
+            except Exception as error:
+                if self._checkpoint_failed:
+                    raise
+                return {'error_type': type(error).__name__}
         if method == 'reject_output':
             if payload.get('error_type') != 'ToolProtocolText':
                 raise ValueError('Unknown rejected output type')
@@ -367,15 +422,27 @@ class PiAgentRuntime:
                             or payload['name'] == 'web_fetch' and self._web_fetch_allowed()
                             or payload['name'] == 'image_generate' and self._image_generate_allowed()
                             or payload['name'] == 'image_understand' and self._image_understand_allowed()
-                            or payload['name'] == 'send_files' and self._files_allowed()))
+                            or payload['name'] == 'send_files' and self._files_allowed()
+                            or payload['name'] == 'query_knowledge' and self._knowledge_allowed()))
             return {'allowed': allowed, 'reason': 'Tool permission or execution binding is unavailable or changed'}
         if method == 'tool_result':
             result = payload['result']
             model_result = {'content': result['content'], 'details': result.get('details') or {},
                             'isError': bool(result.get('isError'))}
             value = self._pi_tool_result_value(payload['name'], result)
+            debug = None
+            if payload['name'] == 'query_knowledge':
+                start = self._trace.require_started(payload['toolCallId'], payload['name'], payload['args'])
+                # A cancelled child can stop waiting before its model_begin
+                # acknowledgment arrives. Retire it before the parent resumes.
+                await self._models.interrupt(asyncio.CancelledError('Knowledge query ended'),
+                                             parent_tool_event_id=start.event_id)
+                if self._trace.debug_enabled:
+                    debug = {'subagent': {'parent_tool_event_id': start.event_id,
+                        'status': model_result['details']['status'],
+                        'tools': self._subagent_steps.pop(start.event_id, [])}}
             self._trace.result(payload['toolCallId'], payload['name'], payload['args'], value,
-                               model_result, source='pi', resource=payload.get('resource'))
+                               model_result, source='pi', resource=payload.get('resource'), debug=debug)
             await self._checkpoint()
             return {}
         if method == 'prepare':
@@ -437,9 +504,15 @@ class PiAgentRuntime:
             message = event.get('message', {})
             if message.get('role') == 'assistant':
                 message = public_message(message)
+            delegation = None
+            if (event['type'] == 'tool_execution_start' and 'requestedArgs' in event
+                    and not event.get('executionBlocked')):
+                tool = self._tool_registry.get(event['toolName'])
+                if isinstance(tool, DelegatedBotTool) and tool in self._allowed_tools():
+                    delegation = tool.new_call()
             recorded = (self._trace.observe_assistant(message)
                         if event['type'] == 'message_end' and message.get('role') == 'assistant'
-                        else self._trace.observe(event))
+                        else self._trace.observe(event, delegation=delegation))
             acknowledgement = {}
             if recorded is not None and recorded.payload.get('llm'):
                 acknowledgement['assistantMessage'] = next(
@@ -459,6 +532,11 @@ class PiAgentRuntime:
             return acknowledgement
         raise ValueError(f'Unknown Pi request: {method}')
 
+    def _knowledge_call(self, call_id):
+        if not self._knowledge_allowed():
+            raise ValueError('Knowledge delegation is outside the authorized tool call')
+        return self._trace.tool_source(call_id, 'query_knowledge')
+
     @staticmethod
     def _pi_tool_result_value(name, result):
         """Keep useful execution facts; model output is already retained once."""
@@ -474,7 +552,7 @@ class PiAgentRuntime:
 
     async def _execute_tool(self, payload):
         name, args, call_id = payload['name'], payload['args'], payload['toolCallId']
-        self._trace.require_started(call_id, name, args)
+        start = self._trace.require_started(call_id, name, args)
         allowed = {t.name for t in self._allowed_tools()}
         if name not in allowed:
             reason = f'Tool not allowed: {name}'
@@ -484,7 +562,13 @@ class PiAgentRuntime:
             await self._checkpoint()
             return response
         tool = self._tool_registry.get(name)
-        raw_result = await ToolWrapper(tool)(**args)
+        if isinstance(tool, DelegatedBotTool):
+            if self._execution_store is None or self._checkpoint_callback is None or 'delegation' not in start.payload:
+                raise ValueError('Bot delegation requires a committed tool start and a Store')
+            raw_result = await tool.execute(task=args['task'], store=self._execution_store, start=start,
+                                            parent_session_id=self.session_id)
+        else:
+            raw_result = await ToolWrapper(tool)(**args)
         if isinstance(raw_result, dict) and isinstance(raw_result.get('content'), list):
             model_result = {**raw_result, 'details': raw_result.get('details', {}),
                             'isError': bool(raw_result.get('isError'))}
@@ -498,9 +582,7 @@ class PiAgentRuntime:
 
     @staticmethod
     def _tool_context_hint(name, args, model_result):
-        if name == 'search_knowledge':
-            label, query_key = '知识库检索', 'query'
-        elif name == 'policy_guidance':
+        if name == 'policy_guidance':
             label, query_key = '策略检索', 'scenario'
         else:
             return None
@@ -539,12 +621,13 @@ class PiAgentRuntime:
             messages = [] if self.group_trigger else await self._initial_context()
             if not self.group_trigger and (not messages or messages[-1]['role'] not in ('user', 'toolResult')):
                 return
-            current_run_id = uuid4().hex
+            current_run_id, origin = self._delegation or (uuid4().hex, None)
             from cota.events import Event
             self.dst.append_event(Event(EventType.RUN_STARTED, {
                 'input_event_id': latest_id, 'previous_run_id': previous.get('run_id'),
                 'engine': 'pi', 'engine_version': '1.4.0',
                 **({'executor': executor} if executor is not None else {}),
+                **({'delegation': origin} if origin is not None else {}),
                 **(self.group_trigger or {}),
             }, run_id=current_run_id))
             if self.group_trigger:
@@ -572,6 +655,8 @@ class PiAgentRuntime:
                                                'maxIterations': self.max_iterations,
                                                'fileLimits': (getattr(self.agent, 'files', None) or FileStorage).capabilities(),
                                                **({'provider': provider} if provider else {}),
+                                               **({'knowledge': {'guidance': self._knowledge.guidance}}
+                                                  if self._knowledge_allowed() else {}),
                                                **({'imageGenerate': self._image_endpoint_config('image-generate')}
                                                   if self._image_generate_allowed() else {}),
                                                **({'imageUnderstanding': self._image_endpoint_config('image-understanding')}
@@ -589,8 +674,14 @@ class PiAgentRuntime:
                     metadata={'source': 'runtime'}))
             elif outcome['status'] == 'limited' and not outcome.get('hasFinalReply'):
                 self._finish_at_limit()
-            self._trace.record('run_finished', {'status': outcome['status'],
-                **({'error_type': 'ToolProtocolText'} if outcome.get('outputError') else {})})
+            status = outcome['status']
+            error_type = 'ToolProtocolText' if outcome.get('outputError') else None
+            if self._delegation and status == 'completed':
+                final = self.dst.latest_bot_event
+                if final is None or final.payload.get('llm', {}).get('stop_reason') != 'stop':
+                    status, error_type = 'failed', 'MissingReply'
+            self._trace.record('run_finished', {'status': status,
+                **({'error_type': error_type} if error_type else {})})
             await self._checkpoint()
         except BaseException as error:
             if self._stream_request_id and self._stream_callback is not None:

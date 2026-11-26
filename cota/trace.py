@@ -69,6 +69,8 @@ def build_trace(events, run_id):
         if event.type == EventType.RUN_STARTED:
             trace['status'] = 'running'
             trace['input_event_id'] = payload.get('input_event_id')
+            if 'delegation' in payload:
+                trace['delegation'] = payload['delegation']
         elif event.type == EventType.RUN_FINISHED:
             trace['status'] = payload['status']
             trace['error_type'] = payload.get('error_type')
@@ -87,6 +89,8 @@ def build_trace(events, run_id):
             if event.type == EventType.TOOL_STARTED:
                 call['started'] = True
                 call['start_event_id'] = event.event_id
+                if 'delegation' in payload:
+                    call['delegation'] = payload['delegation']
             elif event.type == EventType.TOOL_RESULT:
                 if skill_read_name(event):
                     trace['skills'].append(event.as_dict())

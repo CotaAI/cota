@@ -23,7 +23,7 @@
 | Tool / ToolRegistry | `cota/executor/tools/` | 工具 schema、权限、执行期身份视图与结果；Skill 文本不授予权限 |
 | MCP / 工具进程 | `cota/executor/mcp/`、`tool_process.py`、`tool_servers/` | 真实工具能力和独立依赖进程；负责连接与进程生命周期 |
 | UserMemory | `cota/executor/user_memory.py` | 按 user_id 的跨会话偏好；不同于 Store 的会话事件 |
-| LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；知识文件索引、search_knowledge 工具及可选模型重排 |
+| LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；只读知识源、query_knowledge 委派和 Policy 检索 |
 | Channel / DeliveryDispatcher | `cota/channels/`、`delivery_store.py` | web、feishu、cmdline 的接入与输出；飞书回复持久化重试 |
 | Server | `cota/server.py` | 单 HTTP listener、授权后的消息接口、WebSocket、健康检查；不公开原始 DST |
 | 可选聊天应用 | `cota/webapp/` | 访客、会话列表、群成员与页面；独立应用数据库，不复制对话正文 |
@@ -39,7 +39,7 @@
   → Store 恢复 DST → 追加 user_utter
   → 需要回复时启动 PiAgentRuntime
       → Pi 请求模型前：稳定 system + 已提交上下文投影 + 本次请求信息
-      → 模型按需调用 policy_guidance / search_knowledge，结果按普通工具事实保存
+      → 模型按需调用 policy_guidance / query_knowledge，结果按普通工具事实保存
       → 模型提出调用 → 保存 tool_started → 执行工具 → 保存 tool_result
       → Pi 使用实际结果继续请求模型
       → bot_utter → 保存 → 应用/Channel 投递

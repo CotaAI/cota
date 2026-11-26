@@ -11,6 +11,7 @@ from cota.channels.events import InboundMessage
 from cota.channels.runner import ChannelRunner
 from cota.conversation import message_record
 from cota.events import UserUtterEvent
+from cota.events.utils.delegation import is_delegated_session
 from cota.inputs import input_event_id, message_id as normalize_message_id
 from cota.processor import Processor
 
@@ -22,6 +23,8 @@ class ApplicationUnavailable(RuntimeError):
 def _identifier(name, value):
     if not isinstance(value, str) or not value.strip() or len(value) > 255:
         raise ValueError(f'{name} must be a nonempty string of at most 255 characters')
+    if name == 'session_id' and is_delegated_session(value):
+        raise ValueError('A delegated session belongs to execution inspection')
     return value
 
 

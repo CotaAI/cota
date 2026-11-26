@@ -87,6 +87,8 @@ test('hallucinated wrap-up tool calls never execute and cannot exceed the origin
   assert.equal(result.hasFinalReply, false);
   const blocked = h.history.filter(m => m.role === 'toolResult' && m.isError);
   assert.equal(blocked.length, 2);
+  const starts = h.events.filter(event => event.type === 'tool_execution_start');
+  assert.equal(starts.filter(event => event.executionBlocked).length, 2);
 });
 
 test('a hallucinated first wrap-up call can still be followed by a truthful final answer', async () => {

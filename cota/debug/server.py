@@ -64,10 +64,13 @@ class DebugServer:
                 inspector = self.inspector
                 if inspector.session_id is None and request.query.get('session_id'):
                     inspector = inspector.for_session(request.query['session_id'])
+                delegation = request.query.get('delegation')
+                if delegation:
+                    inspector = await inspector.for_delegation(delegation)
                 if kind == 'info':
                     data = await inspector.info()
-                    data['multi_session'] = self.inspector.session_id is None
-                elif kind == 'sessions' and self.inspector.session_id is None:
+                    data['multi_session'] = self.inspector.session_id is None and not delegation
+                elif kind == 'sessions' and self.inspector.session_id is None and not delegation:
                     data = await self.inspector.store.session_page(after=request.query.get('after'),
                                                                    limit=int(request.query.get('limit', 100)))
                 elif kind == 'events':
@@ -87,6 +90,9 @@ class DebugServer:
                     data = await inspector.run_metadata(request.query.get('run_id'))
                 elif kind == 'state':
                     data = await inspector.state(request.query.get('source', 'stored'))
+                elif kind == 'annotation' and delegation:
+                    return web.Response(text=await inspector.annotation(), content_type='text/yaml',
+                                        headers={'Content-Disposition': 'attachment; filename="policy-draft.yml"'})
                 else:
                     raise web.HTTPNotFound()
                 text = await asyncio.to_thread(json.dumps, data, ensure_ascii=False, allow_nan=False)

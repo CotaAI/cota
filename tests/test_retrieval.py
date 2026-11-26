@@ -1,6 +1,5 @@
 """Shared retrieval infrastructure: tokenizer, BM25 index, Markdown chunker."""
 from cota.retrieval import tokens, BM25Index, chunk_markdown
-from cota.knowledge.index import _extract_window
 
 
 class TestTokenizer:
@@ -129,23 +128,7 @@ class TestChunker:
         assert all(c['text'].strip() for c in chunks)
 
 
-class TestExtractWindow:
-    def test_short_text_unchanged(self):
-        assert _extract_window('short text', ['short'], 100) == 'short text'
-
-    def test_window_covers_densest_cluster(self):
-        parts = ['退款办理提示' + 'X' * 400, '退款期限是30天，退款金额按原价计算']
-        text = '。'.join(parts)
-        result = _extract_window(text, ['退款', '期限'], 200)
-        assert '退款期限' in result
-        assert '30天' in result
-
-    def test_no_match_returns_head(self):
-        text = 'A' * 500
-        result = _extract_window(text, ['zzz'], 100)
-        assert len(result) <= 104  # 100 + '...'
-        assert result.startswith('A')
-
+class TestMatchMetadata:
     def test_matched_terms_returns_matched(self):
         results = BM25Index([{'id': 'a', 'text': 'hello world'}]).search('hello')
         assert 'matched_terms' in results[0]
@@ -158,16 +141,6 @@ class TestToolContextHint:
         from cota.runtime.pi_runtime import PiAgentRuntime
         return PiAgentRuntime._tool_context_hint(name, args, result)
 
-    def test_knowledge_reads_hits_from_details(self):
-        result = {'content': [{'type': 'text', 'text': 'anything'}], 'details': {'hits': 3}}
-        hint = self._hint('search_knowledge', {'query': 'test'}, result)
-        assert '3条结果' in hint['summary']
-
-    def test_knowledge_zero_hits(self):
-        result = {'content': [{'type': 'text', 'text': '未找到相关知识。'}], 'details': {'hits': 0}}
-        hint = self._hint('search_knowledge', {'query': 'test'}, result)
-        assert '无结果' in hint['summary']
-
     def test_policy_reads_hits_from_details(self):
         result = {'content': [{'type': 'text', 'text': 'policies'}], 'details': {'hits': 2}}
         hint = self._hint('policy_guidance', {'scenario': 'test'}, result)
@@ -175,8 +148,8 @@ class TestToolContextHint:
 
     def test_error_returns_none(self):
         result = {'content': [{'type': 'text', 'text': 'error'}], 'isError': True}
-        assert self._hint('search_knowledge', {'query': 'x'}, result) is None
+        assert self._hint('policy_guidance', {'scenario': 'x'}, result) is None
 
     def test_missing_hits_returns_none(self):
         result = {'content': [{'type': 'text', 'text': 'text'}], 'details': {}}
-        assert self._hint('search_knowledge', {'query': 'x'}, result) is None
+        assert self._hint('policy_guidance', {'scenario': 'x'}, result) is None

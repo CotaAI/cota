@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 
 from cota.channels.events import InboundMessage
 from cota.conversation import message_record
+from cota.events.utils.delegation import is_delegated_session
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,8 @@ class WebService:
         return await self.access.authenticate(token)
 
     async def authorize(self, user_id, session_id):
+        if is_delegated_session(session_id):
+            raise PermissionError('Delegated sessions belong to execution inspection')
         await self.access.authorize(user_id, session_id)
 
     async def history(self, user_id, session_id, *, after=0, limit=100, until=None):

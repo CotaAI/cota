@@ -30,6 +30,7 @@ tools:
 | --- | --- |
 | `system.name` | 可选文本，Bot 名称 |
 | `system.description` | 可选文本；缺省使用个人助理描述 |
+| `system.version` | 可选版本标记，专业 Bot 被委派时写入 Trace |
 | `dialogue.runtime` | `pi`；只支持 Pi |
 | `dialogue.llm` | 省略时用 endpoints 中第一个模型 |
 | `dialogue.mode` | `direct` 或 `group`，默认 `direct` |
@@ -69,7 +70,7 @@ Token、整体序列化字节、图片数量和图片字节预算分别检查。
 
 ## Prompt 变量
 
-允许的变量是 `task_description`、`agent_description`、`user_context_text`、`session_summary`、`latest_user_query`、`compressed_history`、`history_messages`。写法为 `{{变量名}}`，未知变量报错。知识通过 `search_knowledge` 查询，不使用 `{{knowledge}}` 模板变量。
+允许的变量是 `task_description`、`agent_description`、`user_context_text`、`session_summary`、`latest_user_query`、`compressed_history`、`history_messages`。写法为 `{{变量名}}`，未知变量报错。知识通过 `query_knowledge` 查询，不使用 `{{knowledge}}` 模板变量。
 
 `task_description` 和 `agent_description` 来自 Bot 描述；用户记忆取自 DST 已记录状态。历史消息本身已进入模型上下文，模板中重复插入完整 history 会增加长度，通常不需要。
 
@@ -105,9 +106,68 @@ environment:
 
 Policy 不改变工具权限。`policy/POLICY.md` 定义名称、用途、top_k 和案例，加载 Bot 时自动建立索引并注册 `policy_guidance`。不再通过 `agent.yml` 配置训练方法、产物或逐次自动注入。业务案例格式见 [Policy 配置](policy.md)。
 
-可选 `knowledge/KNOWLEDGE.md` 定义知识库名称、用途、top_k、rerank 和可选模型引用；同目录的 Markdown / TXT 文件建立本地索引。加载 Bot 后注册 `search_knowledge`，由模型按需调用。rerank 可为 false、true 或 navigate；辅助模型使用 endpoints 中的命名资源，不参与主对话决策来源关联。没有 knowledge 顶层配置或额外 Agent。
-
 可选 `channels` 为部署默认值，推荐把平台凭证放在 endpoints。模型可用工具由当前配置与执行环境决定；群聊不加载成员个人记忆，详见 [Tool 适配](../concepts/tool-adapters.md)。
+
+## 知识查询
+
+在 Bot 的 `knowledge/KNOWLEDGE.md` 中配置只读 Markdown / TXT 资料源。配置后，主 Bot 可以调用 `query_knowledge(query)`。Pi 用独立上下文读笔记、搜关键词和追链接，主对话收到证据摘要。每次查询读取当前文件，保存笔记后无需重启或重建索引。
+
+```markdown
+---
+name: video
+description: 视频业务概念、实验配置及核验流程
+root: /path/to/video-knowledge
+include: [wiki]
+---
+
+涉及实验时，从 wiki/experiments/Video实验状态总览.md 开始，再沿链接查分桶目录和实验详情。
+回答时核对资料日期，并区分本地快照与线上实时状态。
+```
+
+`root` 默认为 Bot 的 `knowledge/`，相对路径以 Bot 目录为基准。`include` 默认为整个知识源，可列出相对目录或单个笔记。正文给知识子 Agent 指定入口和核验顺序。示例只开放 `wiki/`；需要读取部分来源文件时，在 `include` 中显式列出。隐藏路径、符号链接和其他文件类型不可读。Bot 的 `tools.allow/deny` 控制 `query_knowledge` 是否可用，`environment.type: none` 也可以提供这一只读能力。
+
+子 Agent 默认使用主 Bot 当前模型，每次查询最多 8 次模型决策、14 次资料工具调用和 45 秒。Debug 中通过父工具事件查看子过程，模型请求以 `subagent` 标记。评测对 Bot 内部资料使用案例副本，对外部目录读取配置指向的实时资料；比较版本时可把所需笔记固定到 Bot 内。
+
+迁移现有知识库时，删除 `KNOWLEDGE.md` 中旧的 `top_k`、`embedding` 和重排配置，使用 `query_knowledge` 查询。Policy 的 BM25 和可选 Embedding 继续通过 `policy_guidance` 使用。
+
+## 将专业 Bot 注册成工具
+
+在主 Bot 下建立 `bots/` 目录。放入完整的专业 Bot 目录，或用 YAML 引用已有的 Bot：
+
+```text
+main-bot/
+├── agent.yml
+├── endpoints.yml
+└── bots/
+    ├── verify_order/
+    │   ├── agent.yml
+    │   ├── endpoints.yml
+    │   └── skills/
+    └── verify_video_experiment.yml
+```
+
+`verify_video_experiment.yml` 内容如下：
+
+```yaml
+path: ../../video-experiment
+```
+
+`path` 指向包含 `agent.yml` 与 `endpoints.yml` 的本地 Bot 目录。相对路径从引用文件所在的 `bots/` 目录解析。目录名或引用文件名（去掉 `.yml` / `.yaml`）即工具名，须以英文字母开头，可含字母、数字、下划线及连字符，最多 64 个字符。Cota 加载主 Bot 时自动注册这些工具，遵守主 Bot 的 `tools.allow/deny`。模型从专业 Bot 的 `system.description` 了解工具用途。专业 Bot 可在自己的 `system.version` 设置 Trace 版本，在 `dialogue.run_timeout_seconds` 设置委派时限。委派时限默认 90 秒，包含首次加载。
+
+当前支持一级本地委派。专业 Bot 使用 `dialogue.mode: direct`，服务 Bot 所委派的专业 Bot 须配置 `environment: {type: none}`。
+
+Pi 调用这个工具时提交一段完整的 `task`。Cota 为每次调用分配独立的 `session_id` 与 `run_id`，复用已加载的专业 Bot 配置和 Policy，并在独立 Pi worker 中运行。专业 Bot 使用自己的模型、Skill 和 Policy，输入仅包含明确交付给它的任务。执行结果中的 `status` 和简短 `reply` 返回主 Bot，由主 Bot 统一回复用户。主、子 Trace 写入主 Bot 的 Store。
+
+开启 Debug 后，点击主 Trace 中相应的 `tool_started`，沿链接打开专业 Bot 的执行页面。页面可在运行中查看和增量刷新，也可在会话记录保留期间回看。专业 Bot 的详情包括 Events、模型请求和 DST，并可通过「下载 Policy 草稿」将本次专业对话转为可编辑的 YAML。代码中可调用主 Bot 的 `await agent.store.trace(child_session_id, child_run_id)` 直接查询专业 Bot 的 Trace。
+
+如果主 Bot 配置了持久 SQL Store，也可按子会话 ID 在终端导出。编辑后用专业 Bot 的配置校验和生成 Policy 文件。
+
+```sh
+cota annotate export --config ./main-bot --session 'delegate:<session-id>' --output ./video-draft.yml
+cota annotate import --config ./video-experiment --input ./video-draft.yml --output ./video-experiment/policy/reviewed.yml
+```
+
+评测复制主 Bot 时，内部专业 Bot 使用案例副本。显式配置的工作目录须位于被复制的 Bot 项目内，评测时会解析到副本中的对应位置。外部 Bot 目录继续使用原部署路径，适合显式绑定测试环境。需要独立评测专业能力时，可在专业 Bot 自己的目录运行 `cota eval`。
 
 实现入口：`cota/config.py`、`cota/constant.py`、`cota/agent.py`、`cota/processor.py`。
 

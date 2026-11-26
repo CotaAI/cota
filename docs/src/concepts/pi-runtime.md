@@ -57,7 +57,7 @@ Pi 1.4 区分可执行工具和供应商工具声明：`AgentContext.tools` 绑�
 
 基础 system 包含 Bot 固定指令、Skill 目录、工具使用指南和执行环境。Policy、用户记忆、知识检索结果、群聊触发信息不拼进基础 system。模板中的 `task_description` / `agent_description` 仍渲染 Bot 描述；其它运行时变量在 system 中保留稳定的引用提示，实际值放入 `runtimeContext`。原有 `agent.yml` 模板不需要改写。
 
-用户记忆及模板动态值在本轮启动时准备。Knowledge 与 Policy 不自动查询：Bot 分别提供 `search_knowledge` 和 `policy_guidance` 工具，由 Pi 驱动的模型按当前需求决定是否调用。索引在 Agent 加载时从 `KNOWLEDGE.md` / `POLICY.md` 及同目录内容建立，不需要训练命令。
+用户记忆及模板动态值在本轮启动时准备。主 Bot 按需调用 `query_knowledge` 或 `policy_guidance`。知识查询在同一个 Node worker 内创建独立 Pi Agent，实时读取只读资料，返回证据摘要。Policy 在 Agent 加载时建立案例索引。
 
 每次主模型请求的顺序为：
 

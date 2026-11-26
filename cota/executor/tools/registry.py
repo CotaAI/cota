@@ -14,6 +14,8 @@ from cota.executor.environment import NATIVE_TOOLS
 
 logger = logging.getLogger(__name__)
 
+PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'send_files', 'query_knowledge'}
+
 
 # =============================================================================
 # Tool groups for optional adapters and the HTTP package
@@ -124,7 +126,7 @@ class ToolRegistry:
     def _check_registration(self, name, parameters):
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid tool name')
-        if name in NATIVE_TOOLS | {'web_fetch', 'image_generate', 'image_understand', 'send_files'}:
+        if name in NATIVE_TOOLS | PI_EXTENSION_TOOLS:
             raise ValueError(f'Tool name {name} is reserved for Pi tools')
         if name in self._tools:
             raise ValueError(f'Tool {name} is already registered')
@@ -135,7 +137,7 @@ class ToolRegistry:
         """Check references after application setup, before starting a model run."""
         if self._policy is not None:
             referenced = (self._policy.allow or set()) | self._policy.deny
-            unknown = referenced - (self._tools.keys() | {'web_fetch', 'image_generate', 'image_understand', 'send_files'})
+            unknown = referenced - (self._tools.keys() | PI_EXTENSION_TOOLS)
             if unknown:
                 raise ValueError(f'Unknown configured tools: {", ".join(sorted(unknown))}')
 

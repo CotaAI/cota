@@ -8,11 +8,12 @@ import { createImageGenerateTool } from './image-generate.mjs';
 import { createImageUnderstandTool } from './image-understand.mjs';
 import { createNativeTools } from './tools.mjs';
 import { createSendFilesTool } from './files.mjs';
+import { createKnowledgeTool } from './knowledge.mjs';
 import {resolveContextModel, compactionSettings, estimateRequest, compactContext, exceedsImageBudget} from './context.mjs';
 import {shouldCompact, convertToLlm} from '@earendil-works/pi-coding-agent';
 import { Agent } from '@earendil-works/pi-agent-core';
 import piPackage from '@earendil-works/pi-agent-core/package.json' with {type: 'json'};
-import { createAssistantMessageEventStream, createInitialSystemMessage, getCurrentSystemPrompt,
+import { createAssistantMessageEventStream, createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools,
   toToolDeclaration } from '@earendil-works/pi-ai';
 
 if (piPackage.version !== '1.4.0') throw new Error('Cota requires Pi Core 1.4.0; reinstall with npm ci');
@@ -108,14 +109,32 @@ export async function runAgent(options, rpc, signal, notify = async () => {}) {
     await request('tool_result', {toolCallId, name: 'send_files', args, result});
     return result;
   }, options.fileLimits);
+  const knowledge = options.knowledge ? createKnowledgeTool({
+    model, source: options.knowledge, signal,
+    dispatch: (toolCallId, name, args, {timeoutMs}) => request('subagent_tool', {toolCallId, name, args, timeoutMs}),
+    stream: async (toolCallId, childModel, context, streamOptions, budget) => {
+      const toolChoice = budget.finalTurn ? 'none' : undefined;
+      if (options.provider) return nativeStream({model: childModel, provider: options.provider, context,
+        purpose: 'subagent', toolChoice, streamOptions, signal: streamOptions.signal,
+        rpc: (method, data) => request(method, method === 'model_begin' ? {...data, toolCallId} : data)});
+      const response = await request('subagent_model', {toolCallId, ...budget,
+        messages: context.messages, systemPrompt: getCurrentSystemPrompt(context.messages),
+        tools: getCurrentTools(context.messages).map(tool => ({type: 'function', function: tool}))});
+      if (response.error_type) throw new Error(response.error_type);
+      const stream = createAssistantMessageEventStream();
+      const message = assistantMessage(response, childModel);
+      stream.push({type: 'done', reason: message.stopReason, message});
+      return stream;
+    },
+  }) : null;
   const wrapExtension = tool => ({...tool, execute: async (toolCallId, args, signal, onUpdate) => {
     const result = await tool.execute(toolCallId, args, signal, onUpdate);
     await request('tool_result', {toolCallId, name: tool.name, args, result});
     return result;
   }});
-  const imageExtensions = [imageGen, imageUnd].filter(Boolean);
-  const localTools = [...native.tools, wrapExtension(webFetch), ...imageExtensions.map(wrapExtension), files];
-  const extensionTools = [webFetch, ...imageExtensions, files].map(tool => ({type: 'function', function: {
+  const extensions = [webFetch, imageGen, imageUnd, knowledge].filter(Boolean);
+  const localTools = [...native.tools, ...extensions.map(wrapExtension), files];
+  const extensionTools = [...extensions, files].map(tool => ({type: 'function', function: {
     name: tool.name, description: tool.description, parameters: tool.parameters,
   }}));
   const toolsFor = definitions => definitions.map(({function: fn}) => localTools.find(tool => tool.name === fn.name) ?? ({
@@ -233,7 +252,7 @@ export async function runAgent(options, rpc, signal, notify = async () => {}) {
       if (!start) throw new Error('Tool execution requires a start observation');
       // Pi's start event precedes schema conversion. Checkpoint the actual
       // validated arguments before allowing any tool side effect.
-      await record({...start, args, requestedArgs: start.args});
+      await record({...start, args, requestedArgs: start.args, executionBlocked: wrappingUp});
       pendingStarts.delete(toolCall.id);
       if (wrappingUp) return {block: true, reason: 'Execution budget is reserved for the final text reply; no tool side effects are allowed'};
       if (localTools.some(tool => tool.name === toolCall.name)) {

@@ -26,10 +26,12 @@ def validate_bot_config(config):
     _object(config, {'system', 'dialogue', 'tools', 'policy', 'channels', 'user_proxy', 'environment', 'deploy'}, 'agent')
     from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment, NATIVE_TOOLS
     ExecutionEnvironment.for_deployment(config.get('deploy', DEFAULT_DEPLOY), config.get('environment', {}), base_path='.')
-    _object(config.get('system', {}), {'name', 'description'}, 'system')
+    _object(config.get('system', {}), {'name', 'description', 'version'}, 'system')
     for key, value in config.get('system', {}).items():
         if not isinstance(value, str):
             raise ValueError(f'system.{key} must be text')
+        if key == 'version' and not 0 < len(value.strip()) <= 255:
+            raise ValueError('system.version must contain 1–255 characters')
     dialogue = config.get('dialogue', {})
     _object(dialogue, {'runtime', 'llm', 'prompt', 'max_iterations', 'max_tokens', 'pi_node',
                       'run_timeout_seconds', 'compaction',

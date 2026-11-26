@@ -155,7 +155,7 @@ embeddings:
     dimensions: 1024
 ```
 
-`type` 当前只支持 `openai`，`dimensions` 可省略，填写时必须为正整数；其他字段不被接受。训练数据只保留资源身份哈希，不把凭证保存到 Policy 产物。策略引用和训练流程见 [Policy 配置](policy.md)。
+`type` 当前只支持 `openai`，`dimensions` 可省略，填写时必须为正整数；其他字段不被接受。Policy 可以复用缓存的文档向量，缓存键包含服务地址、模型、维度和语料内容。策略引用见 [Policy 配置](policy.md)。
 
 ## channels
 

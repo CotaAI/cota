@@ -1,5 +1,6 @@
 """Run lifecycle events."""
 from cota.events.event import Event, EventType, validate_execution
+from cota.events.utils.delegation import validate_delegation
 
 
 class RunStartedEvent(Event):
@@ -7,6 +8,8 @@ class RunStartedEvent(Event):
 
     def _validate_payload(self):
         validate_execution(self.payload)
+        if 'delegation' in self.payload:
+            validate_delegation(self.payload['delegation'], child=False)
         return {}
 
 

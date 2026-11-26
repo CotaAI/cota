@@ -16,7 +16,7 @@ Cota 的业务策略以文件交付。`policy/POLICY.md` 声明用途和案例�
 
 当前 run 保留完整检索结果，支持后续多次模型决策。跨 run 的请求投影可将旧结果替换为查询和数量摘要；完整结果仍在 Store，可用于 Debug、Trace 和回溯。恢复只重放事实，不会自动重新检索或调用模型。
 
-Policy 结果是普通 `tool_result`，无需单独的标注 Event 或 `llm.policy` 注入记录。Knowledge 的 `search_knowledge` 沿用相同记录方式，辅助重排模型标记为 knowledge 用途，不覆盖主对话决策来源。
+Policy 结果是普通 `tool_result`，无需单独的标注 Event 或 `llm.policy` 注入记录。Knowledge 的 `query_knowledge` 记录委派结果。开启 Debug 时，可以按父工具事件追踪子 Agent 的读页和模型请求。
 
 ## 验证策略效果
 
