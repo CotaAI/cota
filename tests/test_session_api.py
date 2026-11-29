@@ -62,3 +62,36 @@ async def test_management_requires_explicit_true_from_external_callback(tmp_path
     async with running_app(tmp_path, unused_model, app_factory=factory) as server:
         async with server.http.get(server.url + '/api/sessions') as response:
             assert response.status == 403
+
+@pytest.mark.asyncio
+async def test_workbench_api_scope_and_draft_parity(tmp_path):
+    from cota.annotation_files import worksheet_text
+    from cota.workbench import policy_draft
+    from tests.test_annotation_worksheet import conversation
+    management = lambda r: r.headers.get('X-Management') == 'yes'
+    diagnostics = lambda r: r.headers.get('X-Diagnostics') == 'yes'
+    factory = partial(create_app, session_api_authorize=management, diagnostics_api_authorize=diagnostics)
+    async with running_app(tmp_path, unused_model, app_factory=factory) as server:
+        await server.store.save(conversation())
+        base = server.url + '/api/sessions/conversation'
+        auth = {'X-Management': 'yes'}
+        async with server.http.get(base + '/dialogue') as res:
+            assert res.status == 403
+        async with server.http.get(base + '/dialogue?limit=1', headers=auth) as res:
+            msg, = (await res.json())['messages']
+            assert msg['run_id'] == 'run-1' and msg['text'] == '北京今天晴。'
+            assert 'payload' not in msg
+        async with server.http.get(base + '/export?format=yaml&run_id=run-1', headers=auth) as res:
+            assert await res.text() == worksheet_text(*await policy_draft(server.store, 'conversation', ['run-1']))
+        for query, status in [('run_id=', 400), ('run_id=other', 404)]:
+            async with server.http.get(base + '/export?' + query, headers=auth) as res:
+                assert res.status == status
+        for headers, status in [(auth, 403), ({'X-Diagnostics': 'yes'}, 403),
+                                ({**auth, 'X-Diagnostics': 'yes'}, 200)]:
+            async with server.http.get(base + '/diagnostics/requests', headers=headers) as res:
+                assert res.status == status
+        server.model.generate_chat.assert_not_awaited()
+
+    async with running_app(tmp_path, unused_model, app_factory=partial(create_app, session_api_authorize=management)) as server:
+        async with server.http.get(server.url + '/api/sessions/x/diagnostics/state', headers={'X-Management': 'yes'}) as res:
+            assert res.status == 404

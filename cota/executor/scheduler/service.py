@@ -1,7 +1,7 @@
 """Scheduler service — background asyncio task that triggers jobs on schedule.
 
-Inspired by OpenClaw's cron service. Runs a single background loop that
-checks for due jobs every second.
+Inspired by OpenClaw's cron service. The loop sleeps until the earliest job
+is due and wakes when a job or its callback changes.
 
 When a job fires, it invokes a callback (typically sending a message
 through the Processor so the bot can respond).
@@ -170,7 +170,8 @@ class SchedulerService:
     """
 
     PRECHECK_REAP_TIMEOUT = 1.0
-    TICK_INTERVAL = 1.0  # Check every second
+    TICK_INTERVAL = 1.0  # Back off after a failed store operation.
+    CLOCK_RECHECK = 60.0
     DEFAULT_MAX_CONCURRENT = 5  # Max concurrent callback executions
 
     def __init__(
@@ -185,6 +186,7 @@ class SchedulerService:
         self._callback: Optional[JobCallback] = None
         self._task: Optional[asyncio.Task] = None
         self._running = False
+        self._wake = asyncio.Event()
         self._config_path = config_path or os.path.dirname(store_path) or os.getcwd()
         # Per-job lock: prevents concurrent callback executions for the same job
         self._busy_jobs: Set[str] = set()
@@ -199,6 +201,7 @@ class SchedulerService:
     def set_callback(self, callback: JobCallback) -> None:
         """Set the callback invoked when a job fires."""
         self._callback = callback
+        self._wake.set()
 
     async def start(self) -> None:
         """Start the background scheduler loop."""
@@ -214,6 +217,7 @@ class SchedulerService:
                 self._store.update(job)
 
         self._running = True
+        self._wake = asyncio.Event()
         self._task = asyncio.ensure_future(self._run_loop())
         logger.info(
             f"SchedulerService started with {len(self._store.list_all())} jobs"
@@ -239,13 +243,25 @@ class SchedulerService:
         logger.info("SchedulerService stopped")
 
     async def _run_loop(self) -> None:
-        """Main loop: check for due jobs every TICK_INTERVAL seconds."""
+        """Sleep until a mutation or the first runnable deadline."""
         while self._running:
+            self._wake.clear()
             try:
                 await self._tick()
+                deadline = min((job.next_run_at for job in self._store.list_all()
+                                if self._callback and job.enabled and job.next_run_at is not None
+                                and job.id not in self._busy_jobs), default=None)
+                delay = None if deadline is None else min(self.CLOCK_RECHECK, max(0., deadline - time.time()))
             except Exception as e:
                 logger.error(f"Scheduler tick error: {e}", exc_info=True)
-            await asyncio.sleep(self.TICK_INTERVAL)
+                delay = self.TICK_INTERVAL
+            try:
+                if delay is None:
+                    await self._wake.wait()
+                else:
+                    await asyncio.wait_for(self._wake.wait(), delay)
+            except TimeoutError:
+                pass
 
     async def _tick(self) -> None:
         """Check due jobs; commit their next state before dispatching effects."""
@@ -323,7 +339,11 @@ class SchedulerService:
             raise
         self._callback_tasks.add(task)
         task.add_done_callback(self._callback_tasks.discard)
-        task.add_done_callback(lambda _: self._busy_jobs.discard(job.id))
+        # The callback's finally releases its reservation. A done callback can
+        # already belong to an older run by the time the event loop services it.
+        # stop() clears reservations for tasks cancelled before their first step.
+        task.add_done_callback(lambda _: self._wake.set())
+        self._wake.set()
         return True
 
     async def _run_callback_locked(self, job: SchedulerJob) -> None:
@@ -540,6 +560,7 @@ class SchedulerService:
         )
 
         self._store.add(job)
+        self._wake.set()
         logger.info(f"Added job: {job.summary()}")
         return job
 
@@ -547,6 +568,7 @@ class SchedulerService:
         """Remove a job by ID."""
         removed = self._store.remove(job_id)
         if removed:
+            self._wake.set()
             logger.info(f"Removed job: {job_id}")
         return removed
 
@@ -584,6 +606,7 @@ class SchedulerService:
                 job.next_run_at = _compute_next_run(job.schedule, time.time())
 
         self._store.update(job)
+        self._wake.set()
         logger.info(f"Updated job: {job.summary()}")
         return job
 

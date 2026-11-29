@@ -100,7 +100,7 @@ environment:
 
 ## tools、policy 与 knowledge
 
-`tools.allow` / `deny` 是工具名称或分组名称列表。内置 `web_fetch` 使用 Pi 标准工具定义；machine 环境还可配置 `send_files`，用于交付工作区文件到当前会话，见 [附件](../concepts/attachments.md)。`image_generate` 和 `image_understand` 在 endpoints 中配置了对应端点时自动可用，见 [图片工具](../concepts/tool-adapters.md#图片生成与图片理解工具)。`group:network` 只包含 web_fetch，`group:image` 包含 image_generate 和 image_understand，`group:all` 可用于所有当前可用工具。省略 allow 表示允许当前启用的自定义工具；空 allow 不提供普通自定义工具。自动注册的内部检索工具不受 allow 白名单限制，但显式 deny（含 group:all）仍优先。Pi 原生工具与 Skill 资源读取由 environment 决定。
+`tools.allow` / `deny` 是工具名称或分组名称列表。内置 `web_fetch` 使用 Pi 标准工具定义；machine 环境还可配置 `send_files`，用于交付工作区文件到当前会话，见 [附件](../concepts/attachments.md)。`image_generate` 和 `image_understand` 在 endpoints 中配置了对应端点时自动可用，见 [图片工具](../concepts/tool-adapters.md#图片生成与图片理解工具)。`group:network` 只包含 web_fetch，`group:image` 包含 image_generate 和 image_understand，`group:all` 可用于一般工具；[定时任务](../components/scheduler.md) 需要单独在主 Bot 的 `allow` 中写入 `schedule`。省略 allow 表示允许当前启用的自定义工具；空 allow 不提供普通自定义工具。自动注册的内部检索工具不受 allow 白名单限制，但显式 deny（含 group:all）仍优先。Pi 原生工具与 Skill 资源读取由 environment 决定。
 
 未知分组在加载配置时拒绝；具体名称在应用完成工具注册后的运行入口校验，未注册或拼错的工具会在调用模型前报错。应用可在注册结束后调用 `agent.get_tool_registry().validate()` 提前检查。业务 API 凭据、身份鉴权与幂等由外围适配器或工具服务负责，Cota 不新增凭据管理配置，见 [Tool 适配](../concepts/tool-adapters.md)。
 
@@ -158,7 +158,7 @@ path: ../../video-experiment
 
 Pi 调用这个工具时提交一段完整的 `task`。Cota 为每次调用分配独立的 `session_id` 与 `run_id`，复用已加载的专业 Bot 配置和 Policy，并在独立 Pi worker 中运行。专业 Bot 使用自己的模型、Skill 和 Policy，输入仅包含明确交付给它的任务。执行结果中的 `status` 和简短 `reply` 返回主 Bot，由主 Bot 统一回复用户。主、子 Trace 写入主 Bot 的 Store。
 
-开启 Debug 后，点击主 Trace 中相应的 `tool_started`，沿链接打开专业 Bot 的执行页面。页面可在运行中查看和增量刷新，也可在会话记录保留期间回看。专业 Bot 的详情包括 Events、模型请求和 DST，并可通过「下载 Policy 草稿」将本次专业对话转为可编辑的 YAML。代码中可调用主 Bot 的 `await agent.store.trace(child_session_id, child_run_id)` 直接查询专业 Bot 的 Trace。
+开启 Debug 后，主页面左侧的「子 Bot Traces」按调用列出专业 Bot、父事件序号和对应的用户消息，最新调用在前。也可以在 Events 的 `tool_started` 或配对的 `tool_result` 行点击「打开子 Trace」。子页面展示该次调用自己的 Events、模型请求和 DST；点顶部「主 Trace」返回对应的委派事件，点「下载 Policy 草稿」导出可编辑的 YAML。代码中可调用主 Bot 的 `await agent.store.trace(child_session_id, child_run_id)` 查询。
 
 如果主 Bot 配置了持久 SQL Store，也可按子会话 ID 在终端导出。编辑后用专业 Bot 的配置校验和生成 Policy 文件。
 

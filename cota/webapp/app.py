@@ -12,7 +12,7 @@ from .access import ChatAccess
 from .registry import ChatRegistry
 
 
-def create_app(agent, config_path=None, *, channel_config=None):
+def create_app(agent, config_path=None, *, channel_config=None, workbench=False):
     config_path = config_path or getattr(agent, 'config_path', None) or './'
     channels = {name: dict(value) for name, value in (channel_config or {}).items()}
     channels.setdefault('web', {'enabled': not bool(channels), 'transport': 'websocket'})
@@ -25,7 +25,7 @@ def create_app(agent, config_path=None, *, channel_config=None):
     state_path = Path(config_path or './') / '.cota'
     registry = ChatRegistry(state_path / 'chat.sqlite3', mode=mode)
     access = ChatAccess(registry, state_path / 'chat.key')
-    app = create_channel_app(agent, config_path=config_path, channel_config=channels, access=access)
+    app = create_channel_app(agent, config_path=config_path, channel_config=channels, access=access, workbench=workbench)
     assets = Path(__file__).parent / 'static'
 
     async def principal(request):

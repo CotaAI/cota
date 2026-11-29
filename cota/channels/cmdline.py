@@ -56,7 +56,8 @@ class CmdlineChannel(BaseChannel):
     ):
         super().__init__(config, bus)
         self._message_handler = message_handler
-        self._session_id = uuid.uuid4().hex
+        # A personal scheduling shell must be able to manage the same jobs after restart.
+        self._session_id = 'personal' if config.get('personal_session') is True else uuid.uuid4().hex
         self._running_task = None
         self._debug = debug
         self._stdin_buffer = b''

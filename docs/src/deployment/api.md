@@ -83,14 +83,19 @@ app = create_app(agent, session_api_authorize=authorize_management)
 | --- | --- |
 | `/api/sessions` | Store 会话分页 |
 | `/api/sessions/{session_id}` | 会话元数据 |
-| `/api/sessions/{session_id}/events` | 事件头分页，支持 after / limit |
+| `/api/sessions/{session_id}/events` | 事件头分页，支持 after / limit，可按 run_id 筛选 |
 | `/api/sessions/{session_id}/events/{sequence}` | 原始事件 JSON |
 | `/api/sessions/{session_id}/history` | 历史消息，支持 offset / limit |
+| `/api/sessions/{session_id}/dialogue` | 工作台对话投影，返回 messages 和 has_more。消息含完整正文、附件、sequence 和可空的 run_id，不拼入工具或模型正文 |
 | `/api/sessions/{session_id}/runs/{run_id}` | 运行目录元数据 |
 | `/api/sessions/{session_id}/runs/{run_id}/trace` | 运行 Trace |
-| `/api/sessions/{session_id}/export` | 对话标注文件；format=yaml 返回 YAML |
+| `/api/sessions/{session_id}/export` | 默认导出全会话，可重复传 run_id 选取最多 30 轮；默认返回 policies 对象，format=yaml 返回带来源注释的可编辑草稿 |
 
 这些只读接口不会执行模型、重放工具或修改会话。会话、事件和运行 ID 在 URL 中须按路径段编码。
+
+例如，`/api/sessions/abc/dialogue?limit=50` 返回最新 50 条消息，按时间正序排列。取更早的消息用 `before=首条的sequence`，增量读取用 `after=末条的sequence`，两个游标不能同时指定。limit 范围为 1–100。点击回复后可用它的 run_id 查事件；导出用 `/api/sessions/abc/export?format=yaml&run_id=r1&run_id=r3`。服务端校验这些运行属于同一会话，并使用各运行引用的用户输入。
+
+需要提供模型请求或 DST 详情时，除 `session_api_authorize` 外还须在 `create_app` 显式传入 `diagnostics_api_authorize(request)`。两个回调都返回 True 才能读取 `/api/sessions/{session_id}/diagnostics/requests`（可传 request_id 或 event_sequence）和 `/diagnostics/state`（可传 source=stored 或 snapshot）。未配置诊断回调时不挂载这些路径。授权不会开启模型诊断采集。本地工作台的带 token 链接面向可信操作者；自建平台应使用这些有授权的管理 API，不要把本地链接发给聊天用户。
 
 ## 数据与输入状态
 
@@ -218,7 +223,7 @@ HTTP 错误统一返回 JSON，`error` 为稳定代码；部分输入错误附�
 
 ## 运行与恢复范围
 
-同会话的明确请求按 FIFO 执行、不同会话有限并发；群聊主动参与任务排在明确请求之后，不抢占已开始的执行。每轮独立绑定用户记忆与工具。模型没有内置定时或后台任务工具。可信应用可独立管理 SchedulerService 后端；定时投递未接入 Web 会话。
+同会话的明确请求按 FIFO 执行、不同会话有限并发；群聊主动参与任务排在明确请求之后，不抢占已开始的执行。每轮独立绑定用户记忆与工具。主 Bot 显式启用 [schedule](../components/scheduler.md) 后可在对话中管理定时任务。当前 Web 和直接 SDK 输入支持静默执行与查询，没有主动推送契约。
 
 断开连接不取消运行。回复先保存到 Store 再推送；重连通过 cursor 补取，发送失败不触发模型/工具重跑。每个连接有独立有界发送队列，历史回放期间的实时消息另有有界缓冲，不持锁等待慢连接。超出缓冲或发送失败会断开慢连接，再从持久历史补取；客户端仍需按 event_id 去重。文本上限 32768 字符，帧上限 256 KiB。
 

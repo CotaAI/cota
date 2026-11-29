@@ -1,53 +1,47 @@
-# Scheduler：本地定时与后台作业
+# 用对话管理 Bot 的定时任务
 
-SchedulerService 保存作业并在到期时调用应用提供的异步 callback。它是供可信应用代码使用的后端设施，默认不向模型注册定时或后台任务工具。
+例如，对主 Bot 说：「每个工作日上午 9 点（上海时间）更新当天的实验日报，把摘要发到这个群。」报表仍由 Bot 现有的 Skill、工具或专业子 Bot 完成。Cota 负责记住何时执行，以及执行结果该送到哪里。
 
-Application / ChannelRunner 的执行排队负责聊天并发，与这里的定时 SchedulerService 是不同机制。后端 callback 与多人会话的可靠投递链路需要应用显式集成。
+## 启用与试用
 
-## 作业模型
+在主 Bot 的 `agent.yml` 的 `tools.allow` 列表中**追加** `schedule`，保留业务所需的工具。例如一个已有报表子 Bot 的配置：
 
-`SchedulerJob` 包含 `id`、`name`、`user_id`、`session_id`、`payload`、`enabled` 和调度状态。`ScheduleConfig` 支持三种形式：
-
-| 类型 | 参数 | 含义 |
-| --- | --- | --- |
-| `at` | `at` | 未来 ISO 时间或 `+5m` 等相对时间，一次执行 |
-| `every` | `every_seconds` | 正数秒间隔 |
-| `cron` | `expr`、可选 `tz` | cron 表达式和 IANA 时区 |
-
-相对 `at` 在创建时解析为绝对时间，避免重启重新计算。服务校验未来时间、正有限间隔、cron 表达式和时区；不带时区的时间按 UTC 处理。一次性或 `delete_after_run` 作业在触发时从存储移除。
-
-```python
-from cota.executor.scheduler.service import SchedulerService
-
-async def on_job(job):
-    print(job.payload)
-
-service = SchedulerService(store_path="/tmp/demo-jobs.json")
-service.set_callback(on_job)
-await service.start()
-try:
-    # 由可信应用创建、查询和更新作业。
-    pass
-finally:
-    await service.stop()
+```yaml
+tools:
+  allow: [ab_report, schedule]
 ```
 
-此片段只展示资源生命周期，不创建任务，也不会调用模型。
+定时任务本身不用写 YAML。在 Bot 目录启动 `cota run`；单聊模式也可用 `cota shell --debug` 本地验证。可依次试：
 
-## 先保存，再执行 callback
+1. 「一分钟后查一次今天的报表，不用推送。」
+2. 「列出我在这里创建的定时任务。」
+3. 到期后：「刚才的任务执行成功了吗？报表说了什么？」
 
-每次触发先预约该作业的执行位置，持久化下一次时间、次数或删除状态，然后创建 callback task。持久化失败不创建 callback，也释放预约。JobStore 的更新使用脱离缓存的候选对象和原子文件替换，失败不能污染内存中的已提交状态。
+周期任务也可以通过对话修改、暂停、恢复或取消。每位用户跨会话最多保留 32 个活动或暂停任务，固定间隔最短为 60 秒。请明确时区；“工作日”使用周一至周五的 cron 不会自动识别法定节假日。任务文字应独立完整：写明报告 ID、地区和查询口径，不要只写“继续刚才那个”。主 Bot 的工作目录、Skill 和子 Bot 仍按正常配置可用。
 
-同一 job 不并行执行 callback；全局并发默认最多 5 个。callback 不阻塞 tick 循环，完成状态只合并回仍存在的作业，避免覆盖用户期间修改的其他字段。`stop()` 取消并等待服务与 callback 任务。
+| 时间形式 | 工具参数示例 |
+| --- | --- |
+| 一次 | `{type: at, at: '+5m'}`，也可用带偏移量的 ISO 时间 |
+| 固定间隔 | `{type: every, every_seconds: 3600}` |
+| 日历时间 | `{type: cron, expr: '0 9 * * 1-5', tz: Asia/Shanghai}`（默认 UTC） |
 
-这一顺序避免未提交的触发执行外部操作，但不提供外部副作用的 exactly-once 保证：持久化后进程崩溃可能尚未运行 callback。业务 callback 应根据任务特点自行设计幂等和补偿。
+## 一次触发如何执行
 
-## pre_check
+1. 在允许的会话里，Pi 根据用户的请求调用 `schedule`。工具只接收操作、时间、任务说明等参数。Cota 从真正触发本轮的输入绑定发送人、原会话和可投递地址。只能管理自己在该会话创建的任务；群聊须明确 @ Bot。子 Bot 和定时执行本身不能再创建定时任务。
+2. 到期前没有模型请求。定时器等待最近的时间点；任务变更或释放执行位置会提前唤醒它。没有任务时一直等待，有未来任务时最多每分钟核对一次系统时钟。同一个 Bot 目录只允许一个活动的调度进程。
+3. 到期后，先在 SQLite 中记录本次触发并推进下次时间，再通过 Application 正常的有界队列启动主 Bot。每次有独立的 `schedule:<occurrence_id>` 会话，同一次恢复沿用同一 `message_id`。Pi 收到任务说明和计划执行时间；不复制原聊天历史或私人记忆。可以像普通任务一样委派给专业子 Bot，完整 Trace 在 Debug 按会话查看。
+4. 默认静默执行。明确要求通知时，Cota 将最终答复和主动交付的附件交给已有的持久投递队列；工具执行前的进度话术仅保留在 Trace。出站目标固定为原渠道账号和聊天，支持线程的适配器可携带原 `thread_id`。不会让模型指定其他收件人，也不会因重试投递再运行一遍模型。
 
-本地 watcher 可以配置 `pre_check`，执行轻量命令并从输出 JSON 的 `has_new` 判断是否触发完整 callback。可用 `state_file` 去重；没有变化时不请求模型。命令属于可信本地部署能力，不是多人服务沙箱。取消或超时会回收其进程组；旧 `trigger_job_name` 配置已拒绝。
+飞书可回到原聊天；例如支持线程路由的 SeaTalk 适配器还可回到原线程。当前内置 Web、终端和直接调用 SDK 没有这一主动投递契约，要求 `notify: true` 会返回错误，仍可创建静默任务并查询历史。启用定时的 shell 使用同一台机器上该 Bot 的固定个人会话。**退出 shell 或停止服务后不会在后台执行**；长期任务应保持服务运行。
 
-作业创建成功不等于完成或通知送达。
+## 记录、重启与边界
 
-实现入口：`cota/executor/scheduler/service.py`、`cota/executor/scheduler/store.py`、`cota/executor/scheduler/types.py`、`cota/__main__.py`。
+- Bot 目录的 `.cota/schedules.sqlite3` 保存任务、每次触发的时间和状态。模型、工具与回复仍由 Bot 原有的 Store 保存。部署和备份恢复时请成对保留，不能把旧的任务库与清空的事件库混用。推荐使用磁盘 SQLite 或 MySQL 存储 Trace。
+- 查询历史时可看到计划时间、运行状态、`session_id` / `run_id`、实际投递状态，以及最近几次回复的短预览。运行成功和平台接受通知是两件事；后者也不意味着用户已读。
+- 服务停机期间错过多个周期，恢复时合并为最近一次应执行的时间，不逐条追赶。同一任务的多次执行不重叠；暂停或取消阻止后续执行，不中止已经开始的外部操作。
+- 恢复时，已记录但尚未开始的输入可继续，已结束则复用回执。已经开始而没有结束凭证的任务标为中断，不自动重做可能已产生的外部操作。使用内存 Store 且上次状态无法核对时，也不会盲目重跑。
+- 本机单调度进程，不需要系统 crontab，不提供跨主机选主。定期拉 Git、更新部署目录等运维工作可以保留在部署系统里。`schedule` 不接受任意调度器命令或 `pre_check` 参数。
 
-相关文档：[任务](../concepts/task.md) · [CLI](../deployment/cli.md) · [可靠投递](../deployment/delivery.md) · [Tool 适配](../concepts/tool-adapters.md)
+已有可信 Python 应用仍可单独使用 `SchedulerService` 注册异步 callback 或本地 watcher；该接口和它的旧作业文件不由聊天工具管理。
+
+相关文档：[Application](../deployment/application.md) · [可靠投递](../deployment/delivery.md) · [工具权限](../concepts/tool-adapters.md)

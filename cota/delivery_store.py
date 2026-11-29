@@ -8,6 +8,8 @@ import math
 
 import sqlalchemy as sa
 
+from cota.inputs import is_scheduled_session
+
 
 def validate_target(target):
     if target is None:
@@ -28,7 +30,9 @@ def delivery_rows(session_id, events, target):
         return []
     return [dict(session_id=session_id, event_id=e['event_id'], sequence=e['sequence'],
                  **target, status='pending', attempts=0, next_attempt_at=0, error_type=None)
-            for e in events if e['type'] == 'bot_utter']
+            for e in events if e['type'] == 'bot_utter'
+            and not (is_scheduled_session(session_id) and e['payload'].get('llm_event_id')
+                     and not e['payload'].get('attachments'))]
 
 
 def _number(value):
@@ -72,7 +76,14 @@ def make_delivery_table(metadata):
         sa.Index('ix_deliveries_target_order', 'channel', 'scope', 'chat_id', 'id', 'status'))
 
 
+def _summary(statuses):
+    return next((s for s in ('failed', 'pending', 'delivered') if s in statuses), 'no_reply')
+
+
 class MemoryDeliveryStore:
+    async def delivery_summary(self, session_id):
+        return _summary({row['status'] for (sid, _), row in self.delivery_rows.items() if sid == session_id})
+
     async def delivery(self, session_id, event_id):
         return deepcopy(self.delivery_rows.get((session_id, event_id)))
 
@@ -116,6 +127,14 @@ class MemoryDeliveryStore:
 
 
 class SQLDeliveryStore:
+    async def delivery_summary(self, session_id):
+        def read():
+            table = self.SQLDelivery.__table__
+            with self.engine.begin() as conn:
+                return _summary(set(conn.scalars(sa.select(table.c.status).distinct()
+                                                 .where(table.c.session_id == session_id))))
+        return await self._io(read)
+
     async def delivery(self, session_id, event_id):
         def read():
             table = self.SQLDelivery.__table__

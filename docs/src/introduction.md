@@ -11,7 +11,7 @@ Cota 是 **Bot 开发与部署平台**，帮助开发者定义业务能力、注
 | 在 shell 验证一个 Bot | [快速开始](tutorial/quick_start.md) |
 | 编写角色、Skill 和业务规则 | [Agent 配置](configuration/agent.md)、[Skill](skills/overview.md)、[对话式 Policy 标注](concepts/skill-policy.md) |
 | 让模型按需查阅业务案例 | [Policy 检索与运行](concepts/trainable-policy.md) |
-| 查看 prompt、工具调用与持久状态 | [Debug 与执行记录](deployment/debug.md) |
+| 查看 prompt、工具调用与持久状态 | [Cota 工作台与执行记录](deployment/debug.md) |
 | 给别人分享聊天链接或 Bot 文件夹 | [交付与分享](deployment/sharing.md) |
 | 对接网页、小程序或自己的账号体系 | [应用契约](deployment/application.md)、[Web 接入](deployment/api.md) |
 | 接入飞书或群聊 | [飞书](deployment/feishu.md)、[群聊](deployment/group.md) |

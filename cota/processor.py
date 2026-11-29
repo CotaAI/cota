@@ -21,7 +21,7 @@ from cota.store import Store
 from cota.dst import DST
 from cota.events import UserUtterEvent
 from cota.events.utils.delegation import is_delegated_session
-from cota.inputs import input_event_id
+from cota.inputs import input_event_id, is_scheduled_session
 
 if TYPE_CHECKING:
     from cota.agent import Agent
@@ -41,6 +41,8 @@ def _serialized_turn(method):
                message.session_key if isinstance(message, InboundMessage) else message.session_id)
         if is_delegated_session(key):
             raise ValueError('A delegated session belongs to execution inspection')
+        if is_scheduled_session(key):
+            raise ValueError('A scheduled session belongs to the scheduler')
         async with self._turn_lock, self.store.session_lock(key):
             if isinstance(message, str):
                 return await method(self, *args, **kwargs)
@@ -191,6 +193,7 @@ class Processor:
         # Handle bot turn
         runtime = await self._create_runtime(
             inbound.session_key, sanitize_errors=self.sanitize_errors or inbound.channel == "web")
+        runtime.input_event_id = input_event_id(inbound.message_id)
 
         # Always set a valid channel callback.
         # On the MessageBus path nobody calls set_channel_callback() externally,
@@ -225,13 +228,16 @@ class Processor:
 
         await self.save_tracker(self.dst)
 
-    async def handle_recorded_message(self, inbound):
+    async def handle_recorded_message(self, inbound, *, isolated=False):
         """Execute an accepted direct input from an isolated causal snapshot."""
         from cota.group import execution_view
         canonical = await self._get_input_tracker(inbound.session_key)
         self.dst, cutoff, context_id = execution_view(canonical, input_event_id(inbound.message_id))
         self._detached_execution = True
-        await self._load_user_context(inbound.sender_id)
+        if isolated:
+            self.dst.update_user(None, {})  # A scheduled report may be delivered to a shared room.
+        else:
+            await self._load_user_context(inbound.sender_id)
         runtime = await self._create_runtime(inbound.session_key, sanitize_errors=True)
         # Trigger metadata also projects queued direct inputs after earlier replies.
         # No group mode/reason is set: personal context and plain text stay direct.

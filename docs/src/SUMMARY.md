@@ -28,7 +28,7 @@
 - [模型与 Knowledge](concepts/llm.md)
 - [用户记忆](components/user_memory.md)
 - [MCP 连接与工具](components/mcp.md)
-- [本地定时任务](components/scheduler.md)
+- [Bot 定时任务](components/scheduler.md)
 
 # 配置参考
 - [配置总览](configuration/overview.md)
@@ -52,7 +52,7 @@
 
 # 调试与开发
 - [CLI 命令](deployment/cli.md)
-- [Debug 与执行记录](deployment/debug.md)
+- [Cota 工作台与执行记录](deployment/debug.md)
 - [故障排除](deployment/troubleshooting.md)
 - [Bot 对话评测](development/evaluation.md)
 - [开发与验证](development/testing.md)

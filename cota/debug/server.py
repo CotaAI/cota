@@ -5,11 +5,12 @@ import logging
 from pathlib import Path
 import secrets
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from aiohttp import web
 
 from cota.debug.inspector import ModelDiagnosticsUnavailable
+from cota.workbench import dialogue_page
 
 logger = logging.getLogger(__name__)
 _ASSETS = Path(__file__).parent / 'static'
@@ -22,7 +23,7 @@ _HEADERS = {
 }
 
 
-class DebugServer:
+class WorkbenchServer:
     def __init__(self, inspector):
         self.inspector = inspector
         self.token = secrets.token_urlsafe(24)
@@ -56,7 +57,7 @@ class DebugServer:
     async def _query(self, request):
         if request.method != 'GET':
             raise web.HTTPMethodNotAllowed(request.method, ['GET'])
-        if self.query_lock.locked():
+        if self.query_lock.locked() and request.match_info.get('kind') != 'annotation':
             return web.json_response({'error': '另一项查询正在运行，请稍后重试'}, status=429)
         async with self.query_lock:
             try:
@@ -75,7 +76,7 @@ class DebugServer:
                                                                    limit=int(request.query.get('limit', 100)))
                 elif kind == 'events':
                     data = await inspector.events(int(request.query.get('after', 0)),
-                                                      int(request.query.get('limit', 100)))
+                                                      int(request.query.get('limit', 100)), request.query.get('run_id'))
                 elif kind == 'event':
                     data = await inspector.event_view(int(request.match_info['sequence']))
                 elif kind == 'deliveries':
@@ -90,8 +91,12 @@ class DebugServer:
                     data = await inspector.run_metadata(request.query.get('run_id'))
                 elif kind == 'state':
                     data = await inspector.state(request.query.get('source', 'stored'))
-                elif kind == 'annotation' and delegation:
-                    return web.Response(text=await inspector.annotation(), content_type='text/yaml',
+                elif kind == 'dialogue' and inspector.session_id:
+                    data = await dialogue_page(inspector.store, inspector.session_id,
+                                               **{k: int(request.query[k]) for k in ('before', 'after', 'limit')
+                                                  if k in request.query})
+                elif kind == 'annotation' and inspector.session_id:
+                    return web.Response(text=await inspector.annotation(request.query.getall('run_id', [])), content_type='text/yaml',
                                         headers={'Content-Disposition': 'attachment; filename="policy-draft.yml"'})
                 else:
                     raise web.HTTPNotFound()
@@ -132,3 +137,35 @@ class DebugServer:
         if self.runner is not None:
             await self.runner.cleanup()
             self.runner = None
+
+
+DebugServer = WorkbenchServer  # Existing Python integrations.
+
+
+def session_url(base, session_id):
+    return base + ('?' + urlencode({'session_id': session_id}) if session_id else '')
+
+
+async def serve_stored(config, session_id=None):
+    """A local reader: never load an Agent, start channels, or invoke Pi."""
+    from types import SimpleNamespace
+    import yaml
+    from cota.debug.inspector import Inspector
+    from cota.workbench import open_bot_store
+
+    path = Path(config)
+    settings = yaml.safe_load((path / 'agent.yml').read_text(encoding='utf-8')) or {}
+    store = open_bot_store(path)
+    try:
+        if session_id and await store.session_metadata(session_id) is None:
+            raise ValueError('会话不存在')
+        bot = SimpleNamespace(name=(settings.get('system') or {}).get('name') or path.resolve().name,
+                              workspace_path=path / 'workspace', store=store)
+        viewer = WorkbenchServer(Inspector(bot))
+        try:
+            print('Cota 工作台：' + session_url(await viewer.start(), session_id), flush=True)
+            await asyncio.Event().wait()
+        finally:
+            await viewer.close()
+    finally:
+        store.engine.dispose()

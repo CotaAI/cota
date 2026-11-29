@@ -12,7 +12,7 @@ from cota.channels.runner import ChannelRunner
 from cota.conversation import message_record
 from cota.events import UserUtterEvent
 from cota.events.utils.delegation import is_delegated_session
-from cota.inputs import input_event_id, message_id as normalize_message_id
+from cota.inputs import input_event_id, is_scheduled_session, message_id as normalize_message_id
 from cota.processor import Processor
 
 
@@ -51,7 +51,7 @@ class Submission:
     async def receipt(self):
         return await self._application.receipt(self.session_id, self.message_id)
 
-    async def wait(self):
+    async def _completion(self):
         status, error = 'completed', None
         try:
             status = await asyncio.shield(self.future) or 'completed'
@@ -66,7 +66,10 @@ class Submission:
             # Pre-commit failures and queued cancellation have no durable facts.
             receipt = {'session_id': self.session_id, 'message_id': self.message_id,
                        'status': status, 'error': error}
-        receipt = completion_receipt(receipt, status, error)
+        return completion_receipt(receipt, status, error)
+
+    async def wait(self):
+        receipt = await self._completion()
         messages = []
         event = await self._application.store.event_by_id(self.session_id, input_event_id(self.message_id))
         if event is not None:
@@ -115,6 +118,10 @@ class Application:
         from cota.group import GroupConversation
         self.group = GroupConversation(self)
         self.runner.message_receiver = self._receive_channel
+        self.scheduled_runs = None
+        if getattr(agent, 'scheduler_enabled', False) is True:
+            from cota.executor.scheduler.application import ScheduledRuns
+            self.scheduled_runs = ScheduledRuns(self)
 
     async def _receive_channel(self, inbound):
         # A listener may deliver immediately after its own start() returns,
@@ -139,6 +146,8 @@ class Application:
                     return self
                 self._starting = True
                 try:
+                    if self.scheduled_runs:
+                        await self.scheduled_runs.start()
                     await self.agent.async_setup()
                     await self.runner.start(configure=configure)
                 finally:
@@ -164,16 +173,24 @@ class Application:
 
     async def _teardown(self):
         async with self._lifecycle_lock:
+            if self.scheduled_runs:
+                await self.scheduled_runs.stop(self._drain)
+            else:
+                await self._drain()
+
+    async def _drain(self):
+        try:
+            if self._recovery_task is not None:
+                self._recovery_task.cancel()
+                await asyncio.gather(self._recovery_task, return_exceptions=True)
+            await self.group.close()
+            await self.runner.stop(graceful=self._started)
+        finally:
             try:
-                if self._recovery_task is not None:
-                    self._recovery_task.cancel()
-                    await asyncio.gather(self._recovery_task, return_exceptions=True)
-                await self.group.close()
-                await self.runner.stop(graceful=self._started)
+                await self.group.drain()
             finally:
-                try:
-                    await self.group.drain()
-                finally:
+                # A second Application can lose the lock on the very same Agent object.
+                if not self.scheduled_runs or getattr(self.agent, 'scheduler', None) in (None, self.scheduled_runs):
                     await self.agent.cleanup()
 
     async def __aenter__(self):
@@ -200,6 +217,8 @@ class Application:
             raise TypeError('inbound must be an InboundMessage')
         _identifier('user_id', inbound.sender_id)
         _identifier('session_id', inbound.session_key)
+        if is_scheduled_session(inbound.session_key):
+            raise ValueError('A scheduled session belongs to the scheduler')
         normalize_message_id(inbound.message_id)
         if (not isinstance(inbound.content, str) or len(inbound.content) > 32768
                 or not inbound.content.strip() and not inbound.attachments):
@@ -217,19 +236,27 @@ class Application:
         inbound = replace(inbound, conversation_type=mode)
         if mode == 'group':
             return await self.group.receive(inbound, on_input, on_reply)
+        return await self._admit(inbound, on_input, on_reply)
+
+    async def _admit(self, inbound, on_input=None, on_reply=None, *, schedule=None):
         from cota.group import validate_session_mode
         lock = self._submission_locks.get(inbound.session_key)
         if lock is None:
             lock = self._submission_locks[inbound.session_key] = asyncio.Lock()
         async def execute(message):
+            if schedule is not None:
+                processor = Processor(self.agent, self.store, sanitize_errors=True)
+                processor.set_delivery_target(schedule.get('route'))
+                return await processor.handle_recorded_message(message, isolated=True)
             return await self._execute(message, on_reply=on_reply)
         async def record():
-            await validate_session_mode(self.store, inbound.session_key, mode)
+            await validate_session_mode(self.store, inbound.session_key, 'direct')
             metadata = {'sender': 'user', 'sender_id': inbound.sender_id,
                         'channel': inbound.channel, 'chat_id': inbound.chat_id,
                         'media': inbound.media, 'channel_metadata': inbound.metadata,
                         'received_at': inbound.timestamp.isoformat(),
-                        'message_id': inbound.message_id, 'accepted': True}
+                        'message_id': inbound.message_id, 'accepted': True,
+                        **({'schedule': schedule} if schedule is not None else {})}
             event = UserUtterEvent(event_id=input_event_id(inbound.message_id),
                                    text=inbound.content, metadata=metadata, attachments=inbound.attachments)
             committed = await self.store.append_conversation_event(inbound.session_key, event, agent=self.agent)
@@ -240,7 +267,7 @@ class Application:
                     pass  # publication failure cannot revoke accepted input
         async with lock:
             previous, existing = await self.store.check_input(inbound)
-            if previous is None or (previous['status'] == 'recorded' and existing is None):
+            if schedule is None and (previous is None or (previous['status'] == 'recorded' and existing is None)):
                 await self._recover_session(inbound.session_key, exclude=inbound.message_id)
             future = await self.runner.submit(inbound, handler=execute, recorded=True,
                                                prepare=record if previous is None else None)
@@ -286,6 +313,9 @@ class Application:
                     return
                 for event in events:
                     sid = event['session_id']
+                    after = (sid, event['sequence'])
+                    if is_scheduled_session(sid):
+                        continue  # Its scheduler owns recovery and the frozen delivery route.
                     lock = self._submission_locks.get(sid)
                     if lock is None:
                         lock = self._submission_locks[sid] = asyncio.Lock()
@@ -298,7 +328,6 @@ class Application:
                             await self.runner._capacity.wait()
                         except RunInProgress:
                             break  # orphaned run may have performed effects; never replay it
-                    after = (sid, event['sequence'])
         except asyncio.CancelledError:
             raise
         except Exception:

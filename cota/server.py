@@ -1,7 +1,7 @@
 """Single-listener Bot application: authorized HTTP API and WebSocket chat.
 
-Developer traces remain in the separate local debug viewer. This public
-surface deliberately exposes conversation messages, never raw DST/tool data.
+Public chat exposes conversation messages. Management and diagnostic reads
+require explicit application authorization; the local workbench has its own listener.
 """
 import asyncio
 import logging
@@ -85,11 +85,13 @@ def _cursor(request, name, default=None):
 
 
 def create_app(agent=None, config_path=None, *, channel_config=None, authenticate=None, authorize=None, access=None,
-               channel_registry=None, session_api_authorize=None):
+               channel_registry=None, session_api_authorize=None, diagnostics_api_authorize=None, workbench=False):
     if agent is None:
         raise ValueError('agent is required; load it with Agent.load_from_path before create_app')
     if session_api_authorize is not None and not callable(session_api_authorize):
         raise ValueError('session_api_authorize must be an application authorization callback')
+    if diagnostics_api_authorize is not None and (session_api_authorize is None or not callable(diagnostics_api_authorize)):
+        raise ValueError('diagnostics_api_authorize requires management authorization and a separate callback')
     config_path = config_path or getattr(agent, 'config_path', None) or './'
     channels = _channels(channel_config)
     web_config = channels['web']
@@ -217,28 +219,27 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
             try:
                 await viewer.close()
             except Exception as error:
-                logger.warning('Cannot close Debug viewer (%s)', type(error).__name__)
+                logger.warning('Cannot close Cota workbench (%s)', type(error).__name__)
 
     @app.listener('before_server_start')
     async def start(app, loop):
         try:
-            await agent.async_setup()
             await application.start(configure=configure)
-            if agent.store.debug_enabled:
+            if workbench or agent.store.debug_enabled:
                 from cota.debug.inspector import Inspector
-                from cota.debug.server import DebugServer
+                from cota.debug.server import WorkbenchServer
                 import sys
-                viewer = app.ctx.debug_viewer = DebugServer(Inspector(agent))
-                embed = os.environ.get('COTA_DEBUG_EMBED', '').lower() in ('1', 'true', 'yes')
+                viewer = app.ctx.debug_viewer = WorkbenchServer(Inspector(agent))
+                embed = agent.store.debug_enabled and os.environ.get('COTA_DEBUG_EMBED', '').lower() in ('1', 'true', 'yes')
                 try:
                     url = await viewer.start()
                     if embed:
                         _mount_debug_on_sanic(app, viewer)
                         url = f'/debug/{viewer.token}/'
-                    sys.stderr.write(f'Cota Debug: {url}\n')
+                    sys.stderr.write(f'Cota 工作台：{url}\n')
                     sys.stderr.flush()
                 except Exception as error:
-                    logger.warning('Debug viewer unavailable (%s); Bot service continues', type(error).__name__)
+                    logger.warning('Cota workbench unavailable (%s); Bot service continues', type(error).__name__)
                     await close_debug()
         except BaseException:
             await stop(app, loop)
@@ -280,6 +281,7 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
 
     # Management reads are separate from chat membership and disabled by default.
     if session_api_authorize is not None:
+        from cota.workbench import dialogue_page, policy_draft
         @app.middleware('request')
         async def authorize_session_reads(request):
             if request.path == '/api/sessions' or request.path.startswith('/api/sessions/'):
@@ -309,7 +311,8 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
             session_id = unquote(session_id, errors='strict')
             after = _cursor(request, 'after', 0)
             limit = _cursor(request, 'limit', 100)
-            headers = await agent.store.event_headers(session_id, after_sequence=after, limit=limit)
+            headers = await agent.store.event_headers(session_id, after_sequence=after, limit=limit,
+                                                     run_id=request.args.get('run_id'))
             return response.json({'events': headers,
                                   'cursor': headers[-1]['sequence'] if headers else after,
                                   'has_more': len(headers) == limit})
@@ -336,6 +339,12 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
                 offset=_cursor(request, 'offset', 0), limit=limit)
             return response.json({'messages': messages, 'has_more': len(messages) == limit})
 
+        @app.get('/api/sessions/<session_id>/dialogue')
+        async def list_dialogue(request, session_id):
+            return response.json(await dialogue_page(agent.store, unquote(session_id, errors='strict'),
+                                 before=_cursor(request, 'before'), after=_cursor(request, 'after'),
+                                 limit=_cursor(request, 'limit', 50)))
+
         @app.get('/api/sessions/<session_id>/runs/<run_id>')
         async def get_session_run(request, session_id, run_id):
             session_id = unquote(session_id, errors='strict')
@@ -352,16 +361,35 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
         @app.get('/api/sessions/<session_id>/export')
         async def export_session_data(request, session_id):
             session_id = unquote(session_id, errors='strict')
-            dst = await agent.store.load(session_id, agent=agent)
-            if dst is None:
+            try:
+                run_ids = request.get_args(keep_blank_values=True).getlist('run_id', [])
+                document, source = await policy_draft(agent.store, session_id, run_ids)
+            except LookupError:
                 return response.json({'error': 'not_found'}, status=404)
-            if not dst.events:
-                return response.json({'error': 'empty_session'}, status=400)
-            from cota.annotation_files import export_worksheet, worksheet_text
-            document = export_worksheet(dst)
             if request.args.get('format') == 'yaml':
-                return response.text(worksheet_text(document), content_type='text/yaml; charset=utf-8')
+                from cota.annotation_files import worksheet_text
+                return response.text(await asyncio.to_thread(worksheet_text, document, source),
+                                     content_type='text/yaml; charset=utf-8')
             return response.json(document)
+
+        if diagnostics_api_authorize is not None:
+            from cota.debug.inspector import Inspector, ModelDiagnosticsUnavailable
+
+            @app.get('/api/sessions/<session_id>/diagnostics/<kind>')
+            async def session_diagnostics(request, session_id, kind):
+                allowed = diagnostics_api_authorize(request)
+                if (await allowed if isawaitable(allowed) else allowed) is not True:
+                    raise PermissionError('Diagnostic access denied')
+                inspector = Inspector(agent, unquote(session_id, errors='strict'))
+                if kind == 'state':
+                    return response.json(await inspector.state(request.args.get('source', 'stored')))
+                if kind == 'requests':
+                    try:
+                        return response.json(await inspector.model_debug(request.args.get('request_id'),
+                                             event_sequence=_cursor(request, 'event_sequence')))
+                    except ModelDiagnosticsUnavailable:
+                        return response.json({'error': 'model_diagnostics_unavailable'}, status=404)
+                return response.json({'error': 'not_found'}, status=404)
 
     if service is None:
         return app

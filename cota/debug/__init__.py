@@ -1,1 +1,1 @@
-"""Local read-only execution viewer, loaded only by debug Shells."""
+"""Local Cota workbench: conversation review, Policy drafts and diagnostics."""

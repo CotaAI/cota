@@ -83,7 +83,7 @@ Bot 的 `agent.yml` 中 `tools.allow` / `tools.deny` 控制业务工具，deny �
 
 ## 验证与排查
 
-- 目录缺失或文档未出现：检查 Bot 资源路径、frontmatter 和 Debug 页面中对应运行的 Skills 诊断。
+- 目录缺失或文档未出现：检查 Bot 资源路径、frontmatter 和 Cota 工作台中对应运行的 Skills 诊断。
 - `read` 失败：检查实际文件是否在已发现 Skill 的目录内，以及路径或符号链接是否越界。
 - 文档可读但业务工具不可用：检查工具是否注册、Bot 权限和后端配置；修改文档不会改变工具权限。
 - 核对恢复行为：用同一 session_id 查询 Store，检查 `context_messages` 和 `tool_result.payload.resource`。

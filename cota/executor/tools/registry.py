@@ -15,6 +15,7 @@ from cota.executor.environment import NATIVE_TOOLS
 logger = logging.getLogger(__name__)
 
 PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'send_files', 'query_knowledge'}
+RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule'}
 
 
 # =============================================================================
@@ -53,7 +54,7 @@ class ToolPolicy:
 
     - deny wins over allow
     - Supports group shortcuts (e.g., "group:network")
-    - None allow = allow all
+    - None allow = allow ordinary tools; schedule always needs an individual opt-in
 
     Example:
         # Allow only network tools
@@ -88,6 +89,8 @@ class ToolPolicy:
         # Deny wins over everything, including internal tools
         if self.deny_all or tool_name in self.deny:
             return False
+        if tool_name == 'schedule':
+            return self.allow is not None and 'schedule' in self.allow
 
         # If allow is set, tool must be in allow list (internal tools pass)
         if self.allow is not None and not self.allow_all:
@@ -126,7 +129,7 @@ class ToolRegistry:
     def _check_registration(self, name, parameters):
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name):
             raise ValueError('Invalid tool name')
-        if name in NATIVE_TOOLS | PI_EXTENSION_TOOLS:
+        if name in NATIVE_TOOLS | RUNTIME_TOOLS:
             raise ValueError(f'Tool name {name} is reserved for Pi tools')
         if name in self._tools:
             raise ValueError(f'Tool {name} is already registered')
@@ -137,7 +140,7 @@ class ToolRegistry:
         """Check references after application setup, before starting a model run."""
         if self._policy is not None:
             referenced = (self._policy.allow or set()) | self._policy.deny
-            unknown = referenced - (self._tools.keys() | PI_EXTENSION_TOOLS)
+            unknown = referenced - (self._tools.keys() | RUNTIME_TOOLS)
             if unknown:
                 raise ValueError(f'Unknown configured tools: {", ".join(sorted(unknown))}')
 
@@ -159,7 +162,7 @@ class ToolRegistry:
 
     def is_allowed(self, name: str) -> bool:
         """Apply the same policy to Pi tools supplied outside the Python registry."""
-        return self._policy is None or self._policy.is_allowed(name)
+        return (name != 'schedule') if self._policy is None else self._policy.is_allowed(name)
 
     def get_allowed_tools(self) -> List[Tool]:
         """Get enabled tools allowed by the Bot policy, independent of Skill reads."""

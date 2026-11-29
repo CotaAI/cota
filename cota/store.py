@@ -27,14 +27,18 @@ from cota.snapshots import digest, make_snapshot
 EVENT_SUMMARY_FIELDS = ('text', 'tool_call_id', 'tool', 'skill', 'status', 'request_id',
                         'request_sequence', 'purpose',
                         'result_event_id', 'input_event_id', 'error_type',
-                        'resource_kind', 'resource_skill')
+                        'resource_kind', 'resource_skill', 'delegation_bot')
+_NESTED_SUMMARY_FIELDS = {'resource_kind': ('resource', 'kind'), 'resource_skill': ('resource', 'skill'),
+                          'delegation_bot': ('delegation', 'bot')}
 DEBUG_BODY_FIELDS = ('request', 'preparation', 'response', 'provider_response')
 
 
 def event_header(event):
     header = {k: v for k, v in event.items() if k != 'payload'}
-    resource = event['payload'].get('resource') or {}
-    values = {**event['payload'], 'resource_kind': resource.get('kind'), 'resource_skill': resource.get('skill')}
+    values = dict(event['payload'])
+    for key, (parent, field) in _NESTED_SUMMARY_FIELDS.items():
+        nested = event['payload'].get(parent)
+        values[key] = nested.get(field) if isinstance(nested, dict) else None
     header['summary'] = {
         key: str(int(value)) if isinstance(value, bool) else (str(value)[:200] if key == 'text' else str(value))
         for key in EVENT_SUMMARY_FIELDS
@@ -53,6 +57,10 @@ class ExecutionSuperseded(StoreConflict):
 
 
 class Store:
+    # A recovering scheduler can rely on an absent input only if the same Store
+    # kept the committed intake and execution facts across process restart.
+    durable_inputs = False
+
     def __init__(self, snapshot_interval=100):
         if type(snapshot_interval) is not int or snapshot_interval < 1:
             raise ValueError('snapshot_interval must be a positive integer')
@@ -264,7 +272,7 @@ class Store:
         return lock
 
     @staticmethod
-    def create(endpoint_config: Dict) -> "Store":
+    def create(endpoint_config: Dict, *, existing_only=False) -> "Store":
         kind = endpoint_config.get('type', 'memory')
         interval = endpoint_config.get('snapshot_interval', 100)
         if not kind or kind.lower() == 'memory':
@@ -276,7 +284,7 @@ class Store:
                     {'host': '127.0.0.1', 'port': 3306, 'db': 'mysql',
                      'username': 'root', 'password': ''})
         keys = ('host', 'port', 'db', 'username', 'password', 'login_db', 'query')
-        return SQLStore(dialect=dialect, snapshot_interval=interval, **{
+        return SQLStore(dialect=dialect, snapshot_interval=interval, existing_only=existing_only, **{
             k: endpoint_config.get(k, defaults.get(k)) for k in keys
             if k in endpoint_config or k in defaults})
 
@@ -486,11 +494,11 @@ class Store:
         return {'sessions': page, 'cursor': page[-1]['session_id'] if page else after,
                 'has_more': len(rows) > limit}
 
-    async def event_headers(self, session_id, *, after_sequence=0, limit=100):
+    async def event_headers(self, session_id, *, after_sequence=0, limit=100, run_id=None):
         """Bounded execution index; full event payloads are fetched separately."""
         if type(after_sequence) is not int or after_sequence < 0 or type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError('Expected after_sequence >= 0 and 1 <= limit <= 1000')
-        return await self._event_headers(session_id, after_sequence, limit)
+        return await self._event_headers(session_id, after_sequence, limit, run_id=run_id)
 
     async def export_session(self, session_id):
         """Export state and history for inspection; use load() to resume execution."""
@@ -517,6 +525,19 @@ class Store:
         if run_id is not None and (not isinstance(run_id, str) or not run_id):
             raise ValueError('run_id must be a nonempty string or None')
         return await self._query_events(session_id, run_id=run_id, after_sequence=after_sequence, limit=limit)
+
+    async def utterances(self, session_id, *, after=0, before=None, latest=False, limit=100, run_id=None):
+        """Read conversation facts by sequence, without fetching tools or replaying DST."""
+        if (type(after) is not int or after < 0 or
+                (before is not None and (type(before) is not int or before < 1)) or
+                type(limit) is not int or not 1 <= limit <= 1000):
+            raise ValueError('Invalid conversation cursor or page size')
+        return await self._query_events(session_id, kinds=('user_utter', 'bot_utter'), run_id=run_id,
+                                        after_sequence=after, before_sequence=before, descending=latest, limit=limit)
+
+    async def run_start(self, session_id, run_id):
+        rows = await self._event_headers(session_id, 0, 1, kinds=('run_started',), run_id=run_id)
+        return rows[0] if rows else None
 
     async def trace(self, session_id, run_id):
         from cota.trace import build_trace
@@ -725,17 +746,17 @@ class SQLStore(SQLDeliveryStore, Store):
         data = sa.Column(sa.Text().with_variant(LONGTEXT(), 'mysql'), nullable=False)
 
     def __init__(self, dialect='sqlite', host=None, port=None, db='cota.db',
-                 username=None, password=None, login_db=None, query=None, snapshot_interval=100):
+                 username=None, password=None, login_db=None, query=None, snapshot_interval=100, existing_only=False):
         super().__init__(snapshot_interval)
         url = sa.engine.URL.create(dialect, username=username, password=password,
-                                   host=host, port=port, database=login_db or db, query=query or {})
+                                   host=host, port=port, database=db if existing_only else login_db or db, query=query or {})
         options = {}
         if dialect.startswith('sqlite'):
             options['connect_args'] = {'check_same_thread': False}
             if db == ':memory:':
                 options['poolclass'] = sa.pool.StaticPool
         self.engine = sa.create_engine(url, **options)
-        if login_db:
+        if login_db and not existing_only:
             self._create_database(self.engine, db)
             self.engine.dispose()
             self.engine = sa.create_engine(url.set(database=db), **options)
@@ -747,12 +768,19 @@ class SQLStore(SQLDeliveryStore, Store):
                     missing = set(table.c.keys()) - existing
                     if missing:
                         raise ValueError(f'Incompatible Store schema: {table.name}; missing columns: {", ".join(sorted(missing))}')
-            self.Base.metadata.create_all(self.engine)
+                elif existing_only:
+                    raise ValueError(f'Missing Store table: {table.name}')
+            if not existing_only:
+                self.Base.metadata.create_all(self.engine)
         except Exception:
             self.engine.dispose()
             raise
         self._io_lock = asyncio.Lock()
-        if self.engine.dialect.name == 'sqlite' and self.engine.url.database not in (None, '', ':memory:'):
+        sqlite = self.engine.dialect.name == 'sqlite'
+        database = self.engine.url.database or ''
+        self.durable_inputs = not sqlite or bool(database and database != ':memory:' and
+            not database.startswith('file::memory:') and self.engine.url.query.get('mode') != 'memory')
+        if sqlite and self.durable_inputs:
             database = Path(self.engine.url.database).resolve()
             self._execution_directory = database.parent / '.cota' / 'executors' / digest(str(database))
 
@@ -991,7 +1019,7 @@ class SQLStore(SQLDeliveryStore, Store):
             payload = (sa.cast(table.c.payload, sa.JSON) if self.engine.dialect.name == 'postgresql'
                        else sa.type_coerce(table.c.payload, sa.JSON))
             for key in EVENT_SUMMARY_FIELDS:
-                value = payload['resource'][key.removeprefix('resource_')] if key.startswith('resource_') else payload[key]
+                value = payload[_NESTED_SUMMARY_FIELDS[key]] if key in _NESTED_SUMMARY_FIELDS else payload[key]
                 scalar = value.as_string()
                 # Only display text is shortened. IDs must stay exact for links
                 # and call grouping, including long provider-generated call IDs.

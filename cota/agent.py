@@ -62,6 +62,8 @@ class Agent:
         self.workspace_path: Optional[Text] = None
 
         self.user_memory = None
+        self.scheduler_enabled = False
+        self.scheduler = None  # Attached only while the owning Application is serving.
         self._tool_registry: Optional[ToolRegistry] = None
         self._files = file_storage
         self._embedding_clients: Dict[str, EmbeddingClient] = {}
@@ -181,6 +183,7 @@ class Agent:
         agent.config_path = path
         agent.workspace_path = workspace_path
         agent._tool_registry = tool_registry
+        agent.scheduler_enabled = delegate_of is None and tool_registry.is_allowed('schedule')
         if policy_index:
             tool_registry.register(PolicyTool(policy_index, agent))
         for spec in delegates:

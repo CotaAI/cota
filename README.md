@@ -99,7 +99,7 @@ cota shell --debug
 >
 > 预算改成一百，其他条件不变。
 
-终端会输出本地 Debug 页面地址，可以查看 Events、Skill 与工具目录、模型请求、DST 和投递状态。
+打开终端打印的 **[Cota 工作台](docs/src/deployment/debug.md)** 地址，从对话中的回复进入本轮 Trace，查看工具、子 Bot 和模型请求，也可以勾选几轮导出 Policy 草稿。只想看对话和 Trace 时用 `cota shell --workbench`；Bot 停止后，用 `cota workbench` 查看已有会话数据库。
 
 输入 `/stop` 退出 Shell，再在 Bot 目录评测：
 
@@ -180,7 +180,7 @@ policies:
 查看真实记录 → 人工修改 Skill / Policy → 按需训练 → 用同一验证集评测 → 比较版本
 ```
 
-`cota eval judge` 可以重评已有执行记录，`cota eval compare` 可以比较多次评测。LLM 评委可能误判，关键业务结果仍需复核。完整用法见 [对话评测](docs/src/development/evaluation.md) 和 [Debug](docs/src/deployment/debug.md)。
+`cota eval judge` 可以重评已有执行记录，`cota eval compare` 可以比较多次评测。LLM 评委可能误判，关键业务结果仍需复核。完整用法见 [对话评测](docs/src/development/evaluation.md) 和 [Cota 工作台](docs/src/deployment/debug.md)。
 
 ### 交付：聊天入口，或 Bot 文件夹
 

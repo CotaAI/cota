@@ -110,7 +110,7 @@ receipt = await submission.receipt()
 
 示例在 `start()` 创建一个 HTTPX AsyncClient，POST 到 `{api_base}/messages`，以 Bearer token 认证，并携带 `Idempotency-Key: <event_id>`。Cota 的持久化出站记录保存稳定的 `event_id`；网关/平台应以该 ID 去重。网络超时可能发生在平台已经接收之后，因此投递是至少一次，不能承诺远端恰好一次。插件不要吞异常、重复执行输入或自行叠加重试循环。
 
-同一 Bot 的执行数据库使用一个 Application 执行进程。使用 `cota run --config ./my-bot --debug` 开启同一服务的 [Debug 页面](../deployment/debug.md)，查看会话和投递状态；不要另起执行循环操作同一数据库。出站重试只重发已有回复，不重跑模型或工具。业务效果、平台限流、密钥轮换与连接恢复策略由适配器和部署方验证。
+同一 Bot 的执行数据库使用一个 Application 执行进程。使用 `cota run --config ./my-bot --debug` 开启同一服务的 [Cota 工作台](../deployment/debug.md)，查看会话和投递状态；不要另起执行循环操作同一数据库。出站重试只重发已有回复，不重跑模型或工具。业务效果、平台限流、密钥轮换与连接恢复策略由适配器和部署方验证。
 
 仓库测试覆盖验签、direct/group 身份隔离、先持久化后 ACK、重复输入、忙时重试、REST 错误及共享连接关闭，不访问真实平台：
 

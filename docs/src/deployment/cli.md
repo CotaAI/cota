@@ -5,6 +5,7 @@ cota --version
 cota --help
 cota run --help
 cota shell --help
+cota workbench --help
 cota annotate --help
 cota eval --help
 ```
@@ -24,7 +25,8 @@ cota run --config cota_projects/weather --chat-app --host 127.0.0.1 --port 5005
 | 参数 | run | shell | 含义 |
 | --- | --- | --- | --- |
 | --config | ✓ | ✓ | Bot 目录，默认 ./ |
-| --debug | ✓ | ✓ | 采集完整模型诊断和事件日志；shell 另启本地只读页面 |
+| --workbench | ✓ | ✓ | 打开 Cota 工作台，不额外采集模型诊断 |
+| --debug | ✓ | ✓ | 打开同一个工作台，同时采集完整模型诊断和事件日志 |
 | --log | ✓ | ✓ | 日志级别，默认 INFO |
 | --chat-app | ✓ | | 挂载 /chat/ 配套聊天应用 |
 | --host / --port | ✓ | | 默认 0.0.0.0 / 5005 |
@@ -32,11 +34,11 @@ cota run --config cota_projects/weather --chat-app --host 127.0.0.1 --port 5005
 | --tunnel [类型] | ✓ | | 临时公网通道；默认 localhostrun，可选 cloudflared/ngrok，依赖相应命令 |
 
 通道选择使用 agent.yml/endpoints.yml 的 channels，不使用旧 --channel 参数。
-shell 仅支持 direct，输入 `/stop` 退出；没有 --session 参数，每次启动新会话。
+shell 仅支持 direct，输入 `/stop` 退出；没有 --session 参数。默认每次启动新会话；显式启用 [定时任务](../components/scheduler.md) 后复用本地个人会话，方便重启后继续管理任务。
 
 输入 `/file "文件路径"` 添加待发送附件，支持绝对路径、`~` 和相对启动目录的路径。可以连续添加多个文件，再输入说明并回车发送；直接回车发送纯附件，`/clear` 清空待发送列表。每条最多8个文件，每个1字节至20 MiB。添加时复制文件，不触发模型，详见[会话附件](../concepts/attachments.md#cmdline-输入)。
 
-完整调试说明见 [Debug](debug.md)。
+Bot 停止后可以执行 `cota workbench --config ./my-bot`，也可加 `--session SESSION_ID` 打开指定会话。这条命令只读已有持久化 SQL Store，不启动 Bot。见 [Cota 工作台](debug.md)。
 
 ## annotate
 
@@ -48,7 +50,7 @@ cota annotate export --config ./my-bot --session SESSION_ID --output review.yml
 cota annotate import --config ./my-bot --input review.yml --output reviewed.yml
 ```
 
-export 从持久 SQL Store 读取 user_utter/bot_utter，生成一份待编辑 Policy 草稿。
+export 从持久 SQL Store 读取 user_utter/bot_utter，生成一份待编辑 Policy 草稿。可重复提供 `--run RUN_ID` 只导出选中的轮次。
 import 只校验文件格式和预算并写入新文件，不读取或修改会话数据库；没有来源版本或 policy_annotation Event。
 手写文件同样可以 import。输出路径必须不存在，命令不会覆盖已有文件。
 

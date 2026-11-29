@@ -238,7 +238,8 @@ def run(args):
         from cota.webapp import create_app
         factory = create_app
     app = factory(agent, config_path=args.config,
-                  channel_config=_load_channel_config(args.config))
+                  channel_config=_load_channel_config(args.config),
+                  **({'workbench': True} if getattr(args, 'workbench', False) else {}))
     tunnel_type = getattr(args, 'tunnel', None)
     if tunnel_type:
         _register_tunnel_listener(app, args.port, tunnel_type)
@@ -270,6 +271,22 @@ async def _start_scheduler(agent: Agent, config_path: str, *, message_bus):
     return service
 
 
+async def _start_shell_debug(agent, session_id=None, live_tracker=None):
+    from cota.debug.inspector import Inspector
+    from cota.debug.server import WorkbenchServer, session_url
+
+    viewer = WorkbenchServer(Inspector(agent, live_tracker=live_tracker))
+    try:
+        url = await viewer.start()
+        sys.stderr.write(f'Cota 工作台：{session_url(url, session_id)}\n')
+        sys.stderr.flush()
+    except Exception as error:
+        logger.warning('Cota 工作台未启动（%s），Shell 继续运行', type(error).__name__)
+        await viewer.close()
+        return None
+    return viewer
+
+
 async def shell(args):
     """Start single-agent interactive shell."""
     config_path = args.config
@@ -280,6 +297,24 @@ async def shell(args):
         await agent.cleanup()
         raise ValueError('cota shell requires dialogue.mode=direct; use Application or a group Channel for group mode')
     configure_execution_logging(agent, args)
+    is_debug = getattr(args, "debug", False)
+    show_workbench = is_debug or getattr(args, 'workbench', False)
+    if getattr(agent, 'scheduler_enabled', False):
+        from cota.application import Application
+        channels = {'cmdline': {'enabled': True, 'personal_session': True}}
+        async with Application(agent, channels=channels) as app:
+            terminal = app.runner.get_channel('cmdline')
+            sys.stderr.write('终端不支持定时任务主动通知，可在本会话中查询执行记录。\n')
+            sys.stderr.flush()
+            # Scheduled work has its own sessions; expose them in the local viewer.
+            viewer = await _start_shell_debug(agent, terminal.session_key) if show_workbench else None
+            try:
+                await terminal.wait_closed()
+            finally:
+                if viewer:
+                    await viewer.close()
+        return
+
     await agent.async_setup()
 
     # ── Single agent shell ──
@@ -288,8 +323,6 @@ async def shell(args):
 
     # Create message bus and cmdline channel
     message_bus = MessageBus()
-
-    is_debug = getattr(args, "debug", False)
 
     # Create cmdline channel
     cmdline_channel = cmdline.Cmdline(
@@ -302,20 +335,9 @@ async def shell(args):
     # Local observation only: no Runtime hooks or extra persistence path.
     latest_processor = None
     debug_viewer = None
-    if is_debug:
-        from cota.debug.inspector import Inspector
-        from cota.debug.server import DebugServer
-        inspector = Inspector(agent, cmdline_channel.session_key,
-                              lambda: getattr(latest_processor, 'dst', None))
-        debug_viewer = DebugServer(inspector)
-        try:
-            url = await debug_viewer.start()
-            sys.stderr.write(f'Debug 页面：{url}\n')
-            sys.stderr.flush()
-        except Exception as error:
-            logger.warning('Debug 页面未启动（%s），Shell 继续运行', type(error).__name__)
-            await debug_viewer.close()
-            debug_viewer = None
+    if show_workbench:
+        debug_viewer = await _start_shell_debug(agent, cmdline_channel.session_key,
+                                                lambda: getattr(latest_processor, 'dst', None))
 
     # Set up message handler for processing incoming messages
     async def handle_inbound(inbound_msg):
@@ -327,7 +349,7 @@ async def shell(args):
                 if frame.get('session_id') == inbound_msg.session_key:
                     await cmdline_channel.send_stream(inbound_msg.session_key, frame)
             processor.set_stream_callback(stream)
-        if is_debug and inbound_msg.session_key == cmdline_channel.session_key:
+        if show_workbench and inbound_msg.session_key == cmdline_channel.session_key:
             latest_processor = processor
         try:
             await processor.handle_inbound_message(inbound_msg)
@@ -493,7 +515,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser_run.add_argument('--port', default=5005, type=int, help="Port to run the service")
     parser_run.add_argument('--config', default='./', type=str, help="agent config")
     parser_run.add_argument('--chat-app', action='store_true', help="Enable the optional chat application at /chat/ (requires Web channel)")
-    parser_run.add_argument('--debug', action='store_true', help="Start a local read-only Debug page for service sessions, capture model diagnostics and write execution events to workspace/debug/execution.log")
+    parser_run.add_argument('--workbench', action='store_true', help="打开本地 Cota 工作台，不额外采集模型诊断")
+    parser_run.add_argument('--debug', action='store_true', help="打开 Cota 工作台，并采集模型诊断和执行日志")
     parser_run.add_argument('--log', default='INFO', type=str, help="Set the logging level")
     parser_run.add_argument('--ssl-cert', type=str, help="SSL certificate file path")
     parser_run.add_argument('--ssl-key', type=str, help="SSL private key file path")
@@ -523,13 +546,27 @@ def create_argument_parser() -> argparse.ArgumentParser:
 
     parser_shell.add_argument('--config', default='./', type=str, help="agent config path")
     parser_shell.add_argument('--log', default='INFO', type=str, help="Set the logging level")
-    parser_shell.add_argument('--debug', action='store_true', help="Start a local read-only Debug page, capture model diagnostics in Store and write execution events")
+    parser_shell.add_argument('--workbench', action='store_true', help="打开本地 Cota 工作台，不额外采集模型诊断")
+    parser_shell.add_argument('--debug', action='store_true', help="打开 Cota 工作台，并采集模型诊断和执行日志")
     
     def run_shell(args):
         configure_logging(getattr(logging, args.log.upper(), logging.INFO))
         return asyncio.run(shell(args))
     
     parser_shell.set_defaults(func=run_shell)
+
+    workbench = subparsers.add_parser('workbench', help='打开 Cota 工作台，只读查看已有 Bot 会话')
+    workbench.add_argument('--config', default='./', help='Bot 配置目录')
+    workbench.add_argument('--session', help='打开时选中的会话')
+    def run_workbench(args):
+        from cota.debug.server import serve_stored
+        try:
+            asyncio.run(serve_stored(args.config, args.session))
+        except KeyboardInterrupt:
+            pass
+        except (OSError, ValueError) as exc:
+            workbench.exit(1, f'Cota 工作台：{exc}\n')
+    workbench.set_defaults(func=run_workbench, log='INFO')
 
     # create the parser for the "init" command
     parser_init = subparsers.add_parser(

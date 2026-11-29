@@ -1,4 +1,5 @@
 """Read projections of Shell or service sessions without invoking the Agent."""
+import asyncio
 from pathlib import Path
 import logging
 
@@ -32,7 +33,7 @@ class Inspector:
     def for_session(self, session_id):
         if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 255:
             raise ValueError('session_id must contain 1–255 characters')
-        return Inspector(self.agent, session_id)
+        return Inspector(self.agent, session_id, self.live_tracker)
 
     async def for_delegation(self, tool_event_id):
         if not self.session_id or not isinstance(tool_event_id, str) or not 0 < len(tool_event_id) <= 255:
@@ -43,13 +44,11 @@ class Inspector:
             raise LookupError('Delegation not found in this session')
         return Inspector(self.agent, ref['session_id'], delegation=ref)
 
-    async def annotation(self):
-        from cota.annotation_files import export_worksheet, worksheet_text
-
-        dst = await self.store.load(self.session_id)
-        if dst is None or not dst.events:
-            raise LookupError('No conversation is available for annotation')
-        return worksheet_text(export_worksheet(dst))
+    async def annotation(self, run_ids=()):
+        from cota.annotation_files import worksheet_text
+        from cota.workbench import policy_draft
+        document, source = await policy_draft(self.store, self.session_id, run_ids)
+        return await asyncio.to_thread(worksheet_text, document, source)
 
     async def deliveries(self, after=0, limit=100):
         """Inspect bounded delivery rows referenced by persisted Bot facts."""
@@ -63,8 +62,8 @@ class Inspector:
         return {'deliveries': rows, 'cursor': events[-1]['sequence'] if events else after,
                 'has_more': len(events) == limit}
 
-    async def events(self, after=0, limit=100):
-        headers = await self.store.event_headers(self.session_id, after_sequence=after, limit=limit)
+    async def events(self, after=0, limit=100, run_id=None):
+        headers = await self.store.event_headers(self.session_id, after_sequence=after, limit=limit, run_id=run_id)
         # Cursor follows returned rows, never a newer separately read session cursor.
         return {'events': headers, 'after_sequence': headers[-1]['sequence'] if headers else after,
                 'has_more': len(headers) == limit}

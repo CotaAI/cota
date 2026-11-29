@@ -9,6 +9,10 @@ class InputConflict(ValueError):
     """A message_id was reused for different input in the same session."""
 
 
+def is_scheduled_session(value):
+    return isinstance(value, str) and value.lower().startswith('schedule:')
+
+
 def message_id(value=None):
     if value is None:
         return uuid4().hex

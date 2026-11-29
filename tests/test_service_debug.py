@@ -63,3 +63,21 @@ async def test_service_viewer_selects_session_and_reads_delivery_without_mutatio
     state = await request_debug(viewer, prefix + '/api/state?session_id=partner%3Aroom&source=stored')
     assert json.loads(state.text)['available']
     assert (await request_debug(viewer, prefix + '/api/sessions?limit=100000')).status == 400
+
+@pytest.mark.asyncio
+async def test_workbench_without_debug_does_not_enable_capture_or_expose_management(tmp_path, monkeypatch):
+    from functools import partial
+    from cota.server import create_app
+    from tests.test_web_app_integration import running_app
+    from tests.test_session_api import unused_model
+
+    monkeypatch.setenv('COTA_DEBUG_EMBED', '1')
+    async with running_app(tmp_path, unused_model, app_factory=partial(create_app, workbench=True)) as server:
+        viewer = server.app.ctx.debug_viewer
+        assert viewer is not None and not server.store.debug_enabled
+        async with server.http.get(viewer.origin + '/' + viewer.token + '/api/sessions') as response:
+            assert response.status == 200
+        for path in ('/api/sessions', '/debug/' + viewer.token + '/'):
+            async with server.http.get(server.url + path) as response:
+                assert response.status == 404
+    assert viewer.runner is None

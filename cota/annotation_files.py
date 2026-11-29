@@ -1,9 +1,11 @@
 """One editable Policy format for authored examples and transcript-derived edits."""
+import json
 from pathlib import Path
 
 import yaml
 
 from cota.policy import PolicyCatalog, _StrictLoader
+from cota.conversation import visible_text
 
 
 class _WorksheetDumper(yaml.SafeDumper):
@@ -18,14 +20,19 @@ _WorksheetDumper.add_representer(str, _string)
 
 
 def export_worksheet(dst):
+    return dialogue_worksheet(dst.session_id, ((e.type, e.payload) for e in dst.events
+                                              if e.type in ('user_utter', 'bot_utter')))
+
+
+def dialogue_worksheet(session_id, utterances):
     steps = []
-    for event in dst.events:
-        text = event.text
-        if event.payload.get('attachments'):
-            text = (text + '\n' if text else '') + '[附件：' + '、'.join(a['name'] for a in event.payload['attachments']) + ']'
-        if event.type == 'user_utter' and text.strip():
+    for kind, payload in utterances:
+        text = visible_text(payload)
+        if payload.get('attachments'):
+            text = (text + '\n' if text else '') + '[附件：' + '、'.join(a['name'] for a in payload['attachments']) + ']'
+        if kind == 'user_utter' and text.strip():
             steps.append({'user': text})
-        elif event.type == 'bot_utter' and text.strip():
+        elif kind == 'bot_utter' and text.strip():
             if steps and 'bot' in steps[-1]:
                 steps[-1]['bot'].append({'reply': text})
             else:
@@ -35,11 +42,13 @@ def export_worksheet(dst):
     # automatically attributed to a Skill or summarized as an authored result.
     # Incomplete transcripts
     # are editable drafts; a completed bot example is required on import/load.
-    return {'policies': [{'name': f'对话案例-{dst.session_id}', 'steps': steps}]}
+    return {'policies': [{'name': f'对话案例-{session_id}', 'steps': steps}]}
 
 
-def worksheet_text(document):
-    return ("# 按对话顺序填写 steps；每项是 user 或 bot。\n"
+def worksheet_text(document, source=None):
+    # A comment keeps provenance out of the authored Policy schema and model input.
+    origin = '# Cota Trace: ' + json.dumps(source, ensure_ascii=True) + '\n' if source else ''
+    return origin + ("# 按对话顺序填写 steps；每项是 user 或 bot。\n"
             "# bot 是有序列表：可多次填写 thought、skills、result、reply，每项只写一个字段。\n"
             "# thought 写业务判断；skills: [能力名称]；reply 写话术示例。\n"
             "# result 写示例结果条件（可选），不是实际工具结果；不同结果可分别写成命名案例。\n"
@@ -60,9 +69,9 @@ def read_worksheet(path, **budgets):
     return {'policies': policies}
 
 
-def write_worksheet(path, document):
+def write_worksheet(path, document, source=None):
     """Write a new editable file; never write back to conversation history."""
-    text = worksheet_text(document)
+    text = worksheet_text(document, source)
     path = Path(path)
     with path.open('x', encoding='utf-8') as output:
         try:

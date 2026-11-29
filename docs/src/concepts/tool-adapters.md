@@ -169,7 +169,7 @@ agent.get_tool_registry().register(FunctionTool(
 
 读取某个 Skill 不会解锁工具。Policy guidance 不能授权新能力。runtime 在每次准备请求以及实际执行前重新检查许可，撤销权限后即使模型仍提出旧调用，也会被阻止。
 
-模型需要补充信息时直接回复问题，最终输出由 Cota 保存为 `bot_utter`，再经持久化 Channel 投递。用户记忆、定时服务和 MCP 客户端保留为后端设施，默认不向模型注册相关工具。
+模型需要补充信息时直接回复问题，最终输出由 Cota 保存为 `bot_utter`，再经持久化 Channel 投递。用户记忆和 MCP 客户端默认不向模型注册相关工具。主 Bot 可在 `tools.allow` 中显式加入 [schedule](../components/scheduler.md)，只在可归属到具体用户的会话中管理定时任务。
 
 ## 独立工具进程
 

@@ -45,6 +45,19 @@ async def test_header_pagination_is_small_detached_and_ordered(store):
 
 
 @pytest.mark.asyncio
+async def test_delegated_call_is_discoverable_in_event_list_without_loading_its_task(store):
+    dst = await seed(store)
+    ref = {'bot': 'ab_report', 'session_id': 'delegate:child', 'run_id': 'child-run'}
+    start = Event('tool_started', {'tool_call_id': 'report', 'tool': 'ab_report',
+                                   'arguments': {'task': 'private instructions'}, 'delegation': ref})
+    dst.append_event(start)
+    await store.save(dst)
+    header, = await store.event_headers(dst.session_id, after_sequence=3)
+    assert header['event_id'] == start.event_id
+    assert header['summary'] == {'tool_call_id': 'report', 'tool': 'ab_report', 'delegation_bot': 'ab_report'}
+
+
+@pytest.mark.asyncio
 async def test_sql_header_query_does_not_select_full_payload(store):
     if not isinstance(store, SQLStore):
         pytest.skip('SQL projection')

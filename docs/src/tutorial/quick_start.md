@@ -36,8 +36,8 @@ cota shell --config cota_projects/weather --debug
 当服务没有返回数据时，Bot 应明确说明不能确认，不能抄写 Policy 案例里的天气数值。
 输入 `/stop` 退出。
 
-终端会输出本次会话的本地只读 Debug 页面地址，可以查看 Events、Skills、Model Requests 和 DST。
-完整 prompt 在 Model Requests 的 request 中；具体工具参数、结果在相应事件 JSON 中。详见 [Debug](../deployment/debug.md)。
+终端会输出 [Cota 工作台](../deployment/debug.md) 地址。从对话中的 Bot 回复打开本轮 Trace，点击工具事件查看参数和结果，或勾选这一轮导出 Policy 草稿。
+因为本次使用了 `--debug`，还可以在 Model Requests 中查看完整请求；只查看日常对话时可用 `--workbench`。
 
 shell 每次启动创建新会话，不自动接续上一会话；原事件仍留在 SQLite。
 跨重启续接需要使用保持同一个 session_id 的应用/API 客户端。

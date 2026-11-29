@@ -44,6 +44,13 @@ function boot() {
   let selectedSession = new URL(location.href).searchParams.get('session_id');
   let multiSession = false, sessionsLoaded = false, sessionCursor = null;
   let sessionVersion = 0, selectedRequest = null, requestRecord = null, requestStatusNode = null;
+  const startsByCall = new Map();
+  const callKey = e => JSON.stringify([e.run_id, e.summary.tool_call_id]);
+  const pageURL = new URL(location.href);
+  const messages = [], selectedRuns = new Set();
+  let dialogueRevision = -1, hasEarlier = false;
+  let traceRun = null, traceRows = [], traceRevision = -1;
+  let returnEvent = pageURL.hash.startsWith('#event-') ? pageURL.hash.slice(7) : null;
   const typeClasses = {user_utter:'type-user', bot_utter:'type-bot', run_started:'type-run',
     run_finished:'type-run', tool_started:'type-tool', tool_result:'type-tool',
     user_context_updated:'type-meta', context_compaction:'type-meta'};
@@ -58,6 +65,97 @@ function boot() {
     node.addEventListener('click', action); return node;
   };
   const notice = text => element('p', text, 'notice');
+  function updateDraftLinks() {
+    const url = debugRequestURL('annotation', pageURL, selectedSession);
+    $('annotation').href = url.href;
+    $('annotation').hidden = !messages.length;
+    for (const id of selectedRuns) url.searchParams.append('run_id', id);
+    const link = $('selected-draft');
+    link.href = url.href; link.hidden = !selectedRuns.size;
+    link.textContent = '导出所选 ' + selectedRuns.size + ' 轮';
+  }
+  function renderDialogue() {
+    const list = $('messages'), seen = new Set();
+    list.replaceChildren();
+    if (!messages.length) list.append(notice('暂无对话。Bot 收到的消息和发出的回复会显示在这里。'));
+    for (const m of messages) {
+      const row = element('article', undefined, 'utterance');
+      const head = element('div', undefined, 'utterance-head');
+      head.append(element('strong', m.role === 'bot' ? 'Bot' : (m.sender_name || m.sender_id || '用户')),
+        element('time', new Date(m.timestamp * 1000).toLocaleString()));
+      if (m.role === 'bot' && m.run_id) {
+        if (!seen.has(m.run_id)) {
+          const label = element('label'), check = element('input');
+          check.type = 'checkbox'; check.checked = selectedRuns.has(m.run_id);
+          check.addEventListener('change', () => {
+            if (check.checked && selectedRuns.size >= 30) { check.checked = false; error('一次最多可导出 30 轮。'); return; }
+            if (check.checked) selectedRuns.add(m.run_id); else selectedRuns.delete(m.run_id);
+            updateDraftLinks();
+          });
+          label.append(check, ' 选择本轮'); head.append(label); seen.add(m.run_id);
+        }
+        head.append(button('查看本轮 Trace', () => openRun(m.run_id)));
+      }
+      row.append(head, element('p', m.text));
+      for (const file of m.attachments || []) row.append(element('small', '附件：' + file.name));
+      list.append(row);
+    }
+    $('earlier-dialogue').hidden = !hasEarlier;
+    updateDraftLinks();
+  }
+  async function loadDialogue(revision, earlier = false) {
+    const version = sessionVersion;
+    const query = earlier ? '?before=' + messages[0].sequence : messages.length ? '?after=' + messages.at(-1).sequence : '';
+    const data = await api('dialogue' + query);
+    if (version !== sessionVersion) return;
+    if (earlier || !messages.length) hasEarlier = data.has_more;
+    if (!earlier) dialogueRevision = query && data.has_more ? -1 : revision;
+    if (earlier) messages.unshift(...data.messages); else messages.push(...data.messages);
+    if (data.messages.length || earlier) renderDialogue();
+  }
+  async function loadRun(revision) {
+    const version = sessionVersion, run = traceRun;
+    const data = await api('events?run_id=' + encodeURIComponent(run) + '&after=' + (traceRows.at(-1)?.sequence || 0));
+    if (version !== sessionVersion || run !== traceRun) return;
+    traceRows.push(...data.events); traceRevision = data.has_more ? -1 : revision;
+    renderEvents();
+  }
+  function openRun(id) {
+    traceRun = id; traceRows = []; traceRevision = -1; selectedSequence = null;
+    $('trace-filter').hidden = !id; $('trace-run').textContent = id ? '本轮 Trace · ' + id : '';
+    $('search').value = ''; visibleCount = 100;
+    selectTab('events'); renderEvents();
+    if (id) exclusive(() => loadRun(-1));
+  }
+  function childLink(start, label = '打开子 Trace') {
+    const url = new URL(location.href);
+    url.hash = '';
+    url.searchParams.set('delegation', start.event_id);
+    if (selectedSession) url.searchParams.set('session_id', selectedSession);
+    const link = element('a', label, 'trace-link');
+    link.href = url.href;
+    return link;
+  }
+  function renderTraceNav() {
+    startsByCall.clear();
+    const inputs = new Map(), links = [];
+    for (const e of headers) {
+      if (e.type === 'run_started') inputs.set(e.run_id, byID.get(e.summary.input_event_id)?.summary.text);
+      if (e.type !== 'tool_started' || !e.summary.delegation_bot) continue;
+      startsByCall.set(callKey(e), e);
+      const link = childLink(e, '');
+      link.append(element('strong', e.summary.delegation_bot), element('span', '#' + e.sequence, 'entry-seq'));
+      const question = inputs.get(e.run_id);
+      if (question) link.append(element('small', question));
+      links.push(link);
+    }
+    $('trace-list').replaceChildren(...links.reverse());
+    $('child-traces').hidden = !links.length;
+  }
+  function delegatedStart(event) {
+    if (event.type === 'tool_started' && event.summary.delegation_bot) return event;
+    return event.type === 'tool_result' ? startsByCall.get(callKey(event)) : null;
+  }
   const error = message => {
     $('error').textContent = message; $('error').hidden = !message;
     if (message) { $('connection').textContent = '连接 / 查询异常'; $('connection-dot').classList.add('off'); }
@@ -108,7 +206,7 @@ function boot() {
     render(); return details;
   }
   // A single JSON tree: no extracted payload cards, no altered/copied data.
-  function jsonView(value) {
+  function jsonView(value, expanded = true) {
     const view = element('div', undefined, 'json-view');
     const controls = element('div', undefined, 'json-controls');
     const tree = element('div', undefined, 'json-tree');
@@ -177,7 +275,7 @@ function boot() {
         rendered = true; more(); group.append(children, element('div', close + (comma ? ',' : ''), 'json-close'));
       };
       group.addEventListener('toggle', reveal);
-      group.open = !path.length || (!array && path.length <= 2) || path.at(-1) === 'messages';
+      group.open = path.length ? path[0] !== 'debug' && ((!array && path.length <= 2) || path.at(-1) === 'messages') : expanded;
       reveal(); return group;
     }
     function reset() { tree.replaceChildren(node(value, null, [], false)); }
@@ -201,17 +299,17 @@ function boot() {
       } else if (key.endsWith('_event_ids') && Array.isArray(value)) value.forEach(id => ids.add(id));
     }
     const p = event.payload;
-    for (const h of headers) {
+    for (const h of traceRun ? traceRows : headers) {
       if (h.run_id !== event.run_id) continue;
       if ((p.tool_call_id && h.summary.tool_call_id === p.tool_call_id) ||
           (p.request_id && h.summary.request_id === p.request_id)) ids.add(h.event_id);
     }
     ids.delete(event.event_id);
     if (!ids.size) return;
-    $('detail-body').append(element('div', '关联记录 · 点击展开', 'detail-label'));
     const links = element('div', undefined, 'links');
+    links.append(element('span', '关联事件', 'notice'));
     for (const id of ids) {
-      const header = byID.get(id);
+      const header = byID.get(id) || traceRows.find(h => h.event_id === id);
       if (header) links.append(button(`#${header.sequence} ${header.type}`, () => selectEvent(header.sequence)));
       else links.append(element('span', `尚未加载 ${id}`, 'notice'));
     }
@@ -222,18 +320,10 @@ function boot() {
     if (version !== detailVersion) return;
     setDetail(`#${event.sequence} · ${event.type}`, event);
     const body = $('detail-body');
-    body.append(element('div', event.debug
-      ? '来源：Store 已提交事件；debug 为关联诊断的只读展示，不写入事件或参与 DST 恢复。'
-      : '来源：Store 已提交事件', 'meta'));
+    const header = byID.get(event.event_id);
+    const start = event.type === 'tool_started' && event.payload.delegation ? event : header && delegatedStart(header);
+    if (start) body.append(childLink(start, '打开子 Trace · ' + (start.payload?.delegation?.bot || start.summary.delegation_bot)));
     eventLinks(event);
-    if (event.type === 'tool_started' && event.payload.delegation) {
-      const url = new URL(location.href);
-      url.searchParams.set('delegation', event.event_id);
-      if (selectedSession) url.searchParams.set('session_id', selectedSession);
-      const link = element('a', '查看专业 Bot 执行', 'notice');
-      link.href = url.href; link.target = '_blank'; link.rel = 'noopener';
-      body.append(link);
-    }
     if (hasModelDiagnostics(event) && !event.debug) body.append(notice(
       '没有模型请求详情。该次调用可能未开启 Debug，或关联记录尚未保存。'));
     body.append(jsonView(event));
@@ -257,20 +347,15 @@ function boot() {
       if (version !== detailVersion) return;
       setDetail(detail ? 'Model request · Debug' : 'Model requests · Debug', detail ? data : null);
       const body = $('detail-body');
-      body.append(element('div', 'Store 独立诊断记录 · 仅 Debug 采集，不属于 Events，不参与 DST 恢复。', 'source-note'));
       if (detail) {
         requestRecord = data;
         requestStatusNode = element('div', modelRequestSummary(data), 'meta');
         body.append(button('返回请求列表', () => selectModelDebug()),
           button('刷新请求', () => selectModelDebug(requestId)),
           requestStatusNode);
-        if (data.request_size) body.append(section('Request size · characters / image bytes', data.request_size, true));
-        if (data.transport) body.append(section('Transport · attempts / header and response timing', data.transport, true));
-        const budget = data.preparation?.context_budget;
-        if (budget) body.append(section('Context budget · Pi estimates, not provider usage', budget, true));
-        if (data.cache) body.append(section('Cache prefix · model / system / tools changes within this run', data.cache, true));
-        if (data.usage) body.append(section('Usage · provider-reported tokens and cache ratio', data.usage, true));
-        body.append(jsonView(data));
+        if (data.request?.messages) body.append(section('请求消息 · ' + data.request.messages.length, data.request.messages, false, true));
+        if (data.response) body.append(section('模型回复', data.response));
+        body.append(jsonView(data, false));
       } else {
         body.append(button('刷新请求', () => selectModelDebug()), element('div', '最近 100 次模型调用（包括尚未结束的请求）', 'meta'));
         for (const row of data.records) body.append(button(
@@ -323,9 +408,12 @@ function boot() {
     requestRecord = null; requestStatusNode = null;
     selectedSession = id;
     ++sessionVersion;
+    messages.length = 0; selectedRuns.clear(); dialogueRevision = -1; hasEarlier = false;
+    traceRun = null; traceRows = []; traceRevision = -1; $('trace-filter').hidden = true;
+    renderDialogue();
     headers.length = 0; byID.clear(); cursor = 0; selectedSequence = null; metadataRun = null;
     visibleCount = 100; ++detailVersion; pending = null;
-    renderEvents();
+    renderTraceNav(); renderEvents();
     setDetail('Session', null);
     $('detail-body').append(notice(id ? '已切换会话，请选择左侧视图。' : '暂无会话，发送消息后刷新会话列表。'));
   }
@@ -378,11 +466,10 @@ function boot() {
     });
   }
   function renderEvents() {
-    let events = headers;
+    let events = traceRun ? traceRows : headers;
     const search = $('search').value.toLowerCase().trim();
     if (search) events = events.filter(event => JSON.stringify(event).toLowerCase().includes(search));
     $('count').textContent = events.length > visibleCount ? `最近 ${visibleCount} / 共 ${events.length} 项` : `${events.length} 项`;
-    $('run-info').textContent = '当前会话 · 按 sequence 展示全部事件';
     const container = $('events'); container.replaceChildren();
     const displayed = events.slice(-visibleCount);
     if (!displayed.length) container.append(notice(headers.length ? '当前筛选条件下没有事件。' : '等待当前会话的第一条消息……'));
@@ -394,18 +481,25 @@ function boot() {
       const item = button('', () => selectEvent(event.sequence), 'entry' +
         (event.sequence === selectedSequence ? ' selected' : '') +
         (failed ? ' error' : '') + (['user_utter','bot_utter'].includes(event.type) ? ' message' : ''));
+      item.id = 'event-' + event.event_id;
       const top = element('div', undefined, 'entry-top');
       top.append(element('span', '#' + event.sequence, 'entry-seq'),
         element('span', event.type, 'entry-label ' + tCls),
-        element('span', s.status || (failed ? 'error' : ''), 'entry-status'));
+        element('span', s.status || '', 'entry-status'),
+        element('time', new Date(event.timestamp * 1000).toLocaleTimeString()));
       item.append(top);
       const sub = s.text || (s.tool
         ? s.tool + (s.skill && s.skill !== s.tool ? ' · ' + s.skill : '')
           + (s.resource_kind ? ' · ' + s.resource_kind + ': ' + (s.resource_skill || '') : '')
         : s.skill || s.purpose || s.error_type || '');
       if (sub) item.append(element('span', sub, 'entry-sub'));
-      item.append(element('time', new Date(event.timestamp * 1000).toLocaleTimeString()));
-      container.append(item);
+      const start = delegatedStart(event) || (event.type === 'tool_result' && traceRun &&
+        traceRows.find(h => h.type === 'tool_started' && h.summary.delegation_bot && callKey(h) === callKey(event)));
+      if (start) {
+        const row = element('div', undefined, 'delegated-row');
+        row.append(item, childLink(start));
+        container.append(row);
+      } else container.append(item);
     }
     $('more').hidden = events.length <= visibleCount;
   }
@@ -424,7 +518,9 @@ function boot() {
           info = await api('info');
           if (version !== sessionVersion) return;
         }
-        const data = await api('events?after=' + cursor + '&limit=100');
+        const revision = info.metadata?.last_sequence || 0;
+        const data = revision > cursor ? await api('events?after=' + cursor + '&limit=100')
+          : {events:[], after_sequence:cursor};
         if (version !== sessionVersion) return;
         for (const header of data.events) { if (!byID.has(header.event_id)) { headers.push(header); byID.set(header.event_id, header); } }
         cursor = data.after_sequence;
@@ -432,7 +528,18 @@ function boot() {
         $('cursor').textContent = `已读取至 #${cursor} / 已提交 #${info.metadata?.last_sequence || 0}`;
         $('execution-progress').textContent = executionProgressSummary(info.progress);
         $('connection').textContent = paused ? '已暂停 · 可继续查详情' : '已连接 · 增量刷新'; $('connection-dot').classList.toggle('off', paused);
-        if (data.events.length) { renderEvents(); }
+        if (data.events.length) {
+          renderTraceNav(); renderEvents();
+          const target = byID.get(returnEvent);
+          if (target) {
+            returnEvent = null;
+            visibleCount = Math.max(visibleCount, headers.length - headers.indexOf(target));
+            selectEvent(target.sequence);
+            $(`event-${target.event_id}`)?.scrollIntoView({block:'nearest'});
+          }
+        }
+        if (info.session_id && activeTab === 'dialogue' && dialogueRevision !== revision) await loadDialogue(revision);
+        if (info.session_id && activeTab === 'events' && traceRun && traceRevision !== revision) await loadRun(revision);
         if (activeTab === 'requests' && selectedRequest && requestRecord?.status === 'running') {
           // Poll small headers while waiting, not multi-megabyte prompt bodies.
           const records = await api('model-debug');
@@ -452,18 +559,21 @@ function boot() {
     $('connection').textContent = paused ? '已暂停 · 可继续查详情' : '正在连接';
     $('connection-dot').classList.toggle('off', paused); if (!paused) poll();
   });
-  if (new URL(location.href).searchParams.has('delegation')) {
-    const link = element('a', '下载 Policy 草稿', 'notice');
-    link.href = debugRequestURL('annotation', location.href, selectedSession).href;
-    const parentURL = new URL(location.href);
+  if (pageURL.searchParams.has('delegation')) {
+    const parentURL = new URL(pageURL);
+    parentURL.hash = 'event-' + parentURL.searchParams.get('delegation');
     parentURL.searchParams.delete('delegation');
-    const back = element('a', '主 Bot 执行', 'notice');
-    back.href = parentURL.href;
-    $('pause').after(back, link);
+    $('parent-trace').href = parentURL.href;
+    $('parent-trace').hidden = false;
   }
+  $('earlier-dialogue').addEventListener('click', () => exclusive(() => loadDialogue(dialogueRevision, true)));
+  $('all-events').addEventListener('click', () => openRun(null));
   $('search').addEventListener('input', renderEvents);
   $('session-select').addEventListener('change', () => {
     const id = $('session-select').value;
+    const url = new URL(location.href); url.hash = ''; url.searchParams.set('session_id', id);
+    if (typeof history !== 'undefined') history.replaceState(null, '', url);
+    returnEvent = null; selectTab('dialogue');
     // Identity changes cannot compete with replaceable detail requests.
     // In-flight reads keep their old URL but their results are discarded.
     resetSession(id);
@@ -477,21 +587,23 @@ function boot() {
     setDetail(tab === 'events' ? 'Event details' : tab, null);
     $('detail-body').append(notice('加载中…'));
     document.querySelector('.workspace').classList.toggle('single-view', tab !== 'events');
-    for (const name of ['events', 'skills', 'requests', 'dst']) {
+    $('dialogue-panel').hidden = tab !== 'dialogue'; $('detail-panel').hidden = tab === 'dialogue';
+    for (const name of tabs) {
       const node = $('tab-' + name), selected = name === tab;
       node.classList.toggle('selected', selected);
       node.setAttribute('aria-selected', String(selected));
       node.tabIndex = selected ? 0 : -1;
     }
     $('detail-panel').setAttribute('aria-label', tab === 'events' ? 'Event details' : tab);
-    if (tab === 'events') {
+    if (tab === 'dialogue') renderDialogue();
+    else if (tab === 'events') {
       if (selectedSequence !== null) selectEvent(selectedSequence);
       else { setDetail('Event details', null); $('detail-body').append(notice('选择事件查看完整 JSON。')); }
     } else if (tab === 'skills') selectRunMetadata();
     else if (tab === 'requests') selectModelDebug();
     else if (tab === 'dst') selectState();
   }
-  const tabs = ['events', 'skills', 'requests', 'dst'];
+  const tabs = ['dialogue', 'events', 'skills', 'requests', 'dst'];
   for (const [index, tab] of tabs.entries()) {
     $('tab-' + tab).addEventListener('click', () => selectTab(tab));
     $('tab-' + tab).addEventListener('keydown', event => {
@@ -516,6 +628,6 @@ function boot() {
     catch { error('浏览器未允许复制，请在原始 JSON 中选取文本。'); }
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-  selectTab('events'); renderEvents(); poll();
+  selectTab(returnEvent ? 'events' : 'dialogue'); renderEvents(); poll();
 }
 if (typeof document !== 'undefined') boot();

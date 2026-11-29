@@ -10,6 +10,7 @@ import time
 
 from loguru import logger
 
+from cota.inputs import input_event_id, is_scheduled_session
 from .events import OutboundMessage
 
 
@@ -114,9 +115,17 @@ class DeliveryDispatcher:
             event = await self.store.event_by_id(sid, eid)
             if event is None or event['type'] != 'bot_utter':
                 raise ValueError('Delivery has no committed bot reply')
+            metadata = dict(event['payload'].get('metadata') or {})
+            if is_scheduled_session(sid):
+                source = await self.store.event_by_id(sid, input_event_id(sid.partition(':')[2]))
+                route = ((source or {}).get('payload', {}).get('metadata', {}).get('schedule', {}).get('route') or {})
+                if any(route.get(k) != row[k] for k in ('channel', 'scope', 'chat_id')):
+                    raise ValueError('Scheduled reply has no matching recorded route')
+                if 'thread_id' in route:
+                    metadata['thread_id'] = route['thread_id']
             message = OutboundMessage(
                 channel=row['channel'], chat_id=row['chat_id'], content=event['payload']['text'],
-                metadata=event['payload'].get('metadata') or {},
+                metadata=metadata,
                 attachments=event['payload'].get('attachments', []),
                 event_id=eid, sequence=event['sequence'], session_id=sid)
             if message.attachments and not getattr(channel, 'supports_attachments', False):

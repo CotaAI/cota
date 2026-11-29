@@ -12,7 +12,7 @@ Policy 的业务标注使用 `policies` 列表，每条以 `name` 命名、以 `
 
 ## 任务与后台作业
 
-这里的用户任务不等于 `SchedulerJob`。定时任务由独立 SchedulerService 后端管理，供可信应用代码使用；模型没有内置定时或后台任务工具。Application 的并发执行队列也不是定时任务调度器。
+为主 Bot 显式开放 `schedule` 后，用户可以在对话中安排未来的任务。到期后 Cota 通过 Application 提交一次独立执行；业务 Skill、专业子 Bot 和工具仍由 Pi 选择。
 
 当前配置没有旧 `Task` / `task.yml` DAG 编排接口。跨 Agent 的依赖、失败恢复和结果汇总需要由应用层显式管理。
 

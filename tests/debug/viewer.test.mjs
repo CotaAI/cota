@@ -32,7 +32,8 @@ test('the professional Bot view keeps its parent scope when reading events and e
   ui.requests[1].reply({events: [], after_sequence: 0});
   await poll;
 
-  const [back, download] = ui.links('pause');
+  const back = ui.node('parent-trace'), download = ui.node('annotation');
+  assert.equal(new URL(back.href).hash, '#event-tool-42');
   assert.equal(new URL(back.href).searchParams.get('session_id'), 'parent:one');
   assert.equal(new URL(back.href).searchParams.has('delegation'), false);
   assert.equal(new URL(download.href).pathname, '/token/api/annotation');
@@ -65,7 +66,6 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     addEventListener(kind, handler) { this.handlers[kind] = handler; },
     setAttribute() {},
     append(...children) { this.children.push(...children); },
-    after(...siblings) { this.siblings = siblings; },
     replaceChildren(...children) { this.children = children; },
   });
   const document = {
@@ -85,7 +85,7 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     },
   };
   const instrumented = script.replaceAll('export function ', 'function ').replace(
-    "selectTab('events'); renderEvents(); poll();",
+    "selectTab(returnEvent ? 'events' : 'dialogue'); renderEvents(); poll();",
     'globalThis.viewer = {poll, initialize(id) { sessionsLoaded = true; resetSession(id); }, ' +
     'state() { return {selectedSession, cursor, ids: headers.map(row => row.event_id)}; }};',
   );
@@ -96,11 +96,38 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     select.value = id; select.handlers.change();
   }, click(id) { document.getElementById(id).handlers.click(); },
   text(id) { return document.getElementById(id).textContent; },
-  links(id) { return document.getElementById(id).siblings; }, select};
+  node(id) { return document.getElementById(id); }, select};
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const info = {bot: 'test', session_id: 'A', multi_session: true, metadata: {last_sequence: 1}};
+
+test('delegations are visible before inspecting details and remain linked to the right run across pages', async () => {
+  const ui = viewerHarness();
+  const event = (n, run, type, summary) => ({event_id: 'e' + n, sequence: n, run_id: run, type, summary, timestamp: 0});
+  const call = {tool: 'report', tool_call_id: 'same'};
+  const start = {...call, delegation_bot: 'report'};
+  async function page(events) {
+    const i = ui.requests.length, poll = ui.viewer.poll();
+    ui.requests[i].reply({...info, metadata:{last_sequence:events.at(-1).sequence}}); await settle();
+    ui.requests[i+1].reply({events, after_sequence: events.at(-1).sequence}); await poll;
+    assert.equal(ui.requests.length, i + 2); // No per-row detail queries.
+  }
+  await page([event(1, null, 'user_utter', {text:'first'}), event(2, 'a', 'run_started', {input_event_id:'e1'}),
+    event(3, 'a', 'tool_started', start)]);
+  assert.equal(ui.node('child-traces').hidden, false);
+  await page([event(4, 'a', 'tool_result', call), event(5, null, 'user_utter', {text:'follow up'}),
+    event(6, 'b', 'run_started', {input_event_id:'e5'}), event(7, 'b', 'tool_started', start),
+    event(8, 'b', 'tool_result', call), event(9, 'c', 'tool_started', call), event(10, 'c', 'tool_result', call)]);
+  const links = ui.node('trace-list').children;
+  assert.deepEqual(links.map(l => l.children.at(-1).textContent), ['follow up', 'first']);
+  const linkedRows = ui.node('events').children.filter(row => row.className === 'delegated-row');
+  assert.deepEqual(linkedRows.map(row => new URL(row.children[1].href).searchParams.get('delegation')), ['e3','e3','e7','e7']);
+  assert.ok(links.every(l => new URL(l.href).searchParams.get('session_id') === 'A'));
+  ui.changeSession('B');
+  assert.equal(ui.node('child-traces').hidden, true);
+  assert.equal(ui.node('trace-list').children.length, 0);
+});
 
 test('poll renders against the current HTML without referencing removed sidebar fields', async () => {
   async function check(script) {
@@ -148,6 +175,8 @@ async function checkStaleEvents(script) {
   ui.changeSession('B');
   ui.requests[1].reply({events: [{event_id: 'A-event', sequence: 17,
     type: 'user_utter', summary: {text: 'old session'}, timestamp: 0}], after_sequence: 17});
+  await settle();
+  assert.equal(ui.requests.length, 2, 'a stale poll must not fetch dialogue for the replacement session');
   await poll; await settle();
   assert.equal(ui.viewer.state().selectedSession, 'B');
   assert.equal(ui.viewer.state().cursor, 0);
@@ -180,4 +209,32 @@ test('execution summary separates tool/model/compaction waiting from terminal li
   assert.match(executionProgressSummary({phase: 'model', since: 10}, 32), /Waiting for model/);
   assert.match(executionProgressSummary({phase: 'limited', status: 'limited'}), /Limit reached.*continue/);
   assert.match(executionProgressSummary({phase: 'failed', error_type: 'TimeoutError'}), /Timed out/);
+});
+
+test('conversation → selected run Trace → scoped draft, with selection cleared on session change', async () => {
+  const ui = viewerHarness();
+  ui.click('tab-dialogue');
+  const poll = ui.viewer.poll();
+  ui.requests[0].reply(info); await settle();
+  ui.requests[1].reply({events: [], after_sequence: 0}); await settle();
+  assert.equal(ui.requests[2].url.pathname, '/token/api/dialogue');
+  ui.requests[2].reply({messages: [
+    {role:'bot', text:'完整答复', run_id:'r:1', sequence:3, timestamp:1},
+    {role:'bot', text:'同轮补充', run_id:'r:1', sequence:4, timestamp:2},
+  ], has_more:false});
+  await poll;
+  const [first, second] = ui.node('messages').children;
+  assert.equal(first.children[1].textContent, '完整答复');
+  assert.equal(second.children[0].children.length, 3); // No second checkbox for the same run.
+  const check = first.children[0].children[2].children[0];
+  check.checked = true; check.handlers.change();
+  const url = new URL(ui.node('selected-draft').href);
+  assert.deepEqual(url.searchParams.getAll('run_id'), ['r:1']);
+  assert.equal(url.searchParams.get('session_id'), 'A');
+  first.children[0].children[3].handlers.click();
+  assert.equal(ui.requests[3].url.searchParams.get('run_id'), 'r:1');
+  ui.requests[3].reply({events:[], has_more:false}); await settle();
+  ui.changeSession('B');
+  assert.equal(ui.node('selected-draft').hidden, true);
+  assert.equal(ui.node('annotation').hidden, true);
 });
