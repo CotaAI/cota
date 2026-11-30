@@ -29,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ripgrep fd-find
-          uv pip install --system -e '.[dev,feishu]'
+          uv pip install --system -e '.[dev,feishu]' -r bots/picture-book/requirements.txt
           npm ci --prefix cota/runtime/pi
       - name: Check syntax, contracts, branch coverage and JavaScript
         run: python scripts/check.py --coverage
