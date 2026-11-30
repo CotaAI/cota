@@ -43,6 +43,9 @@ function boot() {
   let copyValue = null, stateSource = 'stored', detailVersion = 0;
   let selectedSession = new URL(location.href).searchParams.get('session_id');
   let multiSession = false, sessionsLoaded = false, sessionCursor = null;
+  const sessionRows = new Map();
+  let currentRow = null;
+  const sessionDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false});
   let sessionVersion = 0, selectedRequest = null, requestRecord = null, requestStatusNode = null;
   const startsByCall = new Map();
   const callKey = e => JSON.stringify([e.run_id, e.summary.tool_call_id]);
@@ -407,6 +410,7 @@ function boot() {
     selectedRequest = null;
     requestRecord = null; requestStatusNode = null;
     selectedSession = id;
+    currentRow = id ? {...sessionRows.get(id), session_id:id} : null;
     ++sessionVersion;
     messages.length = 0; selectedRuns.clear(); dialogueRevision = -1; hasEarlier = false;
     traceRun = null; traceRows = []; traceRevision = -1; $('trace-filter').hidden = true;
@@ -414,24 +418,70 @@ function boot() {
     headers.length = 0; byID.clear(); cursor = 0; selectedSequence = null; metadataRun = null;
     visibleCount = 100; ++detailVersion; pending = null;
     renderTraceNav(); renderEvents();
-    setDetail('Session', null);
-    $('detail-body').append(notice(id ? '已切换会话，请选择左侧视图。' : '暂无会话，发送消息后刷新会话列表。'));
+    setDetail('Event details', null);
+    $('detail-body').append(notice(id ? '选择事件查看完整 JSON。' : '暂无会话，发送消息后刷新会话列表。'));
+  }
+  const shortID = id => id.length > 32 ? id.slice(0, 14) + '…' + id.slice(-12) : id;
+  const excerpt = row => row?.preview?.trim().replace(/\s+/g, ' ') || (row?.seenOpening ? '首条消息无文字' : '暂无用户发言');
+  const activity = row => Number.isFinite(row?.updated_at) ? sessionDate.format(row.updated_at * 1000) : '';
+  function showCurrentSession() {
+    const id = currentRow?.session_id || selectedSession;
+    const label = id ? excerpt(currentRow) : '暂无会话';
+    $('session-preview').textContent = label;
+    $('session-time').textContent = activity(currentRow) || (id ? shortID(id) : '');
+    $('session-select').title = id || '';
+    $('session').hidden = multiSession;
+    if (!multiSession) {
+      $('session').textContent = [label, activity(currentRow) || (id && shortID(id))].filter(Boolean).join(' · ');
+      $('session').title = id || '';
+    }
+  }
+  function chooseSession(id) {
+    $('session-picker').hidePopover();
+    $('session-select').focus();
+    if (id === selectedSession) return;
+    const url = new URL(location.href); url.hash = ''; url.searchParams.set('session_id', id);
+    if (typeof history !== 'undefined') history.replaceState(null, '', url);
+    returnEvent = null;
+    // In-flight reads keep their old URL but their results are discarded.
+    resetSession(id);
+    selectTab('events'); showCurrentSession();
+  }
+  function renderSessionOptions() {
+    const list = $('session-options'), today = new Date(), yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    list.replaceChildren();
+    function add(row, current) {
+      const id = row.session_id, option = button('', () => chooseSession(id), 'session-option');
+      option.value = id; option.title = id;
+      option.setAttribute('aria-current', String(current));
+      option.append(element('strong', excerpt(row)), element('small', [activity(row), shortID(id)].filter(Boolean).join(' · ')));
+      list.append(option);
+    }
+    if (selectedSession && !sessionRows.has(selectedSession)) {
+      list.append(element('h3', '当前会话')); add(currentRow || {session_id:selectedSession}, true);
+    }
+    let group;
+    for (const row of sessionRows.values()) {
+      const day = new Date(row.updated_at * 1000).toDateString();
+      const label = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天' : '更早';
+      if (label !== group) { group = label; list.append(element('h3', group)); }
+      add(row, row.session_id === selectedSession);
+    }
+    if (!selectedSession && !sessionRows.size) list.append(notice('暂无会话。发送消息后可刷新列表。'));
   }
   async function loadSessions(after = null) {
-    const data = await api('sessions?limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''));
+    const data = await api('sessions?order=recent&limit=30' + (after ? '&after=' + encodeURIComponent(after) : ''));
     sessionsLoaded = true; sessionCursor = data.cursor;
-    const select = $('session-select'); select.replaceChildren();
-    const rows = data.sessions;
-    if (selectedSession && !rows.some(row => row.session_id === selectedSession)) {
-      rows.unshift({session_id:selectedSession});
-    }
-    for (const row of rows) {
-      const option = element('option', row.session_id);
-      option.value = row.session_id; select.append(option);
-    }
-    if (!selectedSession && rows.length) resetSession(rows[0].session_id);
-    select.value = selectedSession || ''; select.disabled = !rows.length;
+    if (!after) sessionRows.clear();
+    for (const row of data.sessions) sessionRows.set(row.session_id, row);
+    if (!selectedSession && data.sessions.length) resetSession(data.sessions[0].session_id);
+    if (sessionRows.has(selectedSession)) currentRow = {...sessionRows.get(selectedSession)};
+    showCurrentSession(); renderSessionOptions();
     $('session-next').hidden = !data.has_more;
+    if (after && data.sessions.length) {
+      Array.from($('session-options').querySelectorAll('button')).find(b => b.value === data.sessions[0].session_id)?.focus();
+    }
   }
   function showStateControls() {
     const controls = element('div', undefined, 'state-controls');
@@ -524,7 +574,16 @@ function boot() {
         if (version !== sessionVersion) return;
         for (const header of data.events) { if (!byID.has(header.event_id)) { headers.push(header); byID.set(header.event_id, header); } }
         cursor = data.after_sequence;
-        $('bot-name').textContent = info.bot; $('session').textContent = info.session_id || '暂无会话';
+        $('bot-name').textContent = info.bot;
+        if (info.session_id) {
+          currentRow = currentRow?.session_id === info.session_id ? currentRow : {session_id:info.session_id};
+          if (!currentRow.preview && !currentRow.seenOpening) {
+            const first = data.events.find(e => e.type === 'user_utter');
+            if (first) { currentRow.preview = first.summary.text; currentRow.seenOpening = true; }
+          }
+          if (info.metadata) currentRow.updated_at = info.metadata.updated_at;
+        }
+        showCurrentSession();
         $('cursor').textContent = `已读取至 #${cursor} / 已提交 #${info.metadata?.last_sequence || 0}`;
         $('execution-progress').textContent = executionProgressSummary(info.progress);
         $('connection').textContent = paused ? '已暂停 · 可继续查详情' : '已连接 · 增量刷新'; $('connection-dot').classList.toggle('off', paused);
@@ -569,14 +628,36 @@ function boot() {
   $('earlier-dialogue').addEventListener('click', () => exclusive(() => loadDialogue(dialogueRevision, true)));
   $('all-events').addEventListener('click', () => openRun(null));
   $('search').addEventListener('input', renderEvents);
-  $('session-select').addEventListener('change', () => {
-    const id = $('session-select').value;
-    const url = new URL(location.href); url.hash = ''; url.searchParams.set('session_id', id);
-    if (typeof history !== 'undefined') history.replaceState(null, '', url);
-    returnEvent = null; selectTab('dialogue');
-    // Identity changes cannot compete with replaceable detail requests.
-    // In-flight reads keep their old URL but their results are discarded.
-    resetSession(id);
+  const picker = $('session-picker');
+  function placePicker() {
+    const rect = $('session-select').getBoundingClientRect();
+    const below = innerHeight - rect.bottom - 12, above = rect.top - 12;
+    const up = below < 200 && above > below;
+    picker.style.left = Math.max(12, Math.min(rect.left, innerWidth - Math.min(420, innerWidth - 24) - 12)) + 'px';
+    picker.style.top = up ? 'auto' : rect.bottom + 4 + 'px';
+    picker.style.bottom = up ? innerHeight - rect.top + 4 + 'px' : 'auto';
+    picker.style.maxHeight = Math.max(0, Math.min(480, (up ? above : below) - 4)) + 'px';
+  }
+  picker.addEventListener('beforetoggle', e => {
+    if (e.newState === 'open') { renderSessionOptions(); placePicker(); }
+  });
+  picker.addEventListener('toggle', e => {
+    if (e.newState === 'open') (picker.querySelector('[aria-current="true"]')
+      || picker.querySelector('.session-option') || $('session-refresh')).focus();
+  });
+  function reposition() { if (picker.matches(':popover-open')) placePicker(); }
+  window.addEventListener('resize', reposition);
+  window.addEventListener('scroll', reposition);
+  document.querySelector('.sidebar').addEventListener('scroll', reposition);
+  picker.addEventListener('keydown', event => {
+    if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return;
+    const options = [...$('session-options').querySelectorAll('button')];
+    if (!options.length) return;
+    event.preventDefault();
+    const index = options.indexOf(document.activeElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+      : Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    options[next].focus();
   });
   $('session-refresh').addEventListener('click', () => exclusive(() => loadSessions()));
   $('session-next').addEventListener('click', () => exclusive(() => loadSessions(sessionCursor)));
@@ -603,7 +684,7 @@ function boot() {
     else if (tab === 'requests') selectModelDebug();
     else if (tab === 'dst') selectState();
   }
-  const tabs = ['dialogue', 'events', 'skills', 'requests', 'dst'];
+  const tabs = ['events', 'dialogue', 'skills', 'requests', 'dst'];
   for (const [index, tab] of tabs.entries()) {
     $('tab-' + tab).addEventListener('click', () => selectTab(tab));
     $('tab-' + tab).addEventListener('keydown', event => {
@@ -628,6 +709,6 @@ function boot() {
     catch { error('浏览器未允许复制，请在原始 JSON 中选取文本。'); }
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-  selectTab(returnEvent ? 'events' : 'dialogue'); renderEvents(); poll();
+  selectTab('events'); renderEvents(); poll();
 }
 if (typeof document !== 'undefined') boot();

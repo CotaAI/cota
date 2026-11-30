@@ -81,7 +81,7 @@ app = create_app(agent, session_api_authorize=authorize_management)
 
 | GET 路径 | 内容 |
 | --- | --- |
-| `/api/sessions` | Store 会话分页 |
+| `/api/sessions` | 默认按 ID 返回会话元数据；`order=recent` 按最近活动时间倒序，附首条用户消息预览 `preview`（最多 120 字符，仅有附件时用文件名）。下一页沿用相同 order，将返回的 cursor 作为 after 传入 |
 | `/api/sessions/{session_id}` | 会话元数据 |
 | `/api/sessions/{session_id}/events` | 事件头分页，支持 after / limit，可按 run_id 筛选 |
 | `/api/sessions/{session_id}/events/{sequence}` | 原始事件 JSON |

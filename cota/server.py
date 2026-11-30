@@ -296,7 +296,8 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
         @app.get('/api/sessions')
         async def list_sessions(request):
             return response.json(await agent.store.session_page(
-                after=request.args.get('after'), limit=_cursor(request, 'limit', 100)))
+                after=request.args.get('after'), limit=_cursor(request, 'limit', 100),
+                order=request.args.get('order', 'id')))
 
         @app.get('/api/sessions/<session_id>')
         async def get_session(request, session_id):

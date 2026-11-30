@@ -19,12 +19,19 @@
     <div class="section-label">当前会话</div>
     <div id="session" class="session">—</div>
     <div id="session-controls" hidden>
-      <select id="session-select" aria-label="选择会话"></select>
-      <button id="session-refresh">刷新会话</button><button id="session-next" hidden>下一页</button>
+      <button id="session-select" popovertarget="session-picker" aria-haspopup="dialog" aria-labelledby="session-label session-preview session-time">
+        <span id="session-label" class="sr-only">切换当前会话</span>
+        <strong id="session-preview">选择会话</strong><small id="session-time"></small>
+      </button>
+      <div id="session-picker" popover="auto" role="dialog" aria-labelledby="picker-title">
+        <header><strong id="picker-title">选择会话</strong><button id="session-refresh">刷新列表</button></header>
+        <div id="session-options"></div>
+        <button id="session-next" hidden>加载更早的会话</button>
+      </div>
     </div>
     <nav class="tabs" aria-label="工作台视图" role="tablist" aria-orientation="vertical">
-      <button id="tab-dialogue" role="tab" aria-selected="true" aria-controls="dialogue-panel" class="tab selected">对话</button>
-      <button id="tab-events" role="tab" aria-selected="false" aria-controls="events-panel" class="tab">Events</button>
+      <button id="tab-events" role="tab" aria-selected="true" aria-controls="events-panel" class="tab selected">Events</button>
+      <button id="tab-dialogue" role="tab" aria-selected="false" aria-controls="dialogue-panel" class="tab">Dialogue</button>
       <button id="tab-skills" role="tab" aria-selected="false" aria-controls="detail-panel" class="tab">Skills &amp; Tools</button>
       <button id="tab-requests" role="tab" aria-selected="false" aria-controls="detail-panel" class="tab">Model Requests</button>
       <button id="tab-dst" role="tab" aria-selected="false" aria-controls="detail-panel" class="tab">DST</button>
@@ -35,8 +42,8 @@
     </nav>
     <div class="store-info"><div id="execution-progress" role="status" aria-live="polite">Idle</div><span id="cursor">已读取至 #0</span></div>
   </aside>
-  <section id="dialogue-panel" class="dialogue" role="tabpanel" aria-labelledby="tab-dialogue">
-    <header><h2>对话</h2><div class="draft-actions">
+  <section id="dialogue-panel" class="dialogue" role="tabpanel" aria-labelledby="tab-dialogue" hidden>
+    <header><h2>Dialogue</h2><div class="draft-actions">
       <a id="annotation" class="annotation" download="policy-draft.yml" hidden>导出整段对话</a>
       <a id="selected-draft" class="annotation" download="policy-draft.yml" hidden></a>
     </div></header>

@@ -37,7 +37,7 @@ async def test_management_routes_preserve_rest_reads_behind_application_authoriz
         dst.append_event(BotUtterEvent('saved reply'))
         dst.append_event(Event('run_finished', {'status': 'completed'}))
         await server.store.save(dst)
-        paths = ('/api/sessions', '/api/sessions/internal-session',
+        paths = ('/api/sessions', '/api/sessions?order=recent', '/api/sessions/internal-session',
                  '/api/sessions/internal-session/events', '/api/sessions/internal-session/events/1',
                  '/api/sessions/internal-session/history', '/api/sessions/internal-session/runs/run1/trace',
                  '/api/sessions/internal-session/export')
@@ -47,7 +47,10 @@ async def test_management_routes_preserve_rest_reads_behind_application_authoriz
                 assert (await response.json())['error'] == 'unauthorized'
             async with server.http.get(server.url + path, headers={'Authorization': 'Bearer management-access'}) as response:
                 assert response.status == 200, (path, await response.text())
-                assert await response.json()
+                data = await response.json()
+                assert data
+                if path.endswith('?order=recent'):
+                    assert data['sessions'][0]['preview'] == 'hello'
         async with server.http.get(server.url + '/api/sessions/internal-session/export?format=yaml',
                                    headers={'Authorization': 'Bearer management-access'}) as response:
             assert response.status == 200 and 'policies:' in await response.text()

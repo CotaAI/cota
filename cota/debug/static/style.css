@@ -42,9 +42,20 @@
 .detail-expanded .detail-body { padding:20px max(24px, calc((100vw - 1200px) / 2)); }
 
 .workspace.single-view{grid-template-columns:235px minmax(0,1fr)}
-#session-controls{margin-top:10px;display:flex;gap:6px;flex-wrap:wrap}
-#session-select{width:100%;min-width:0;padding:6px;border:1px solid var(--line);border-radius:6px;background:white}
-#session-controls button{font-size:10px;padding:5px 7px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#session-select{position:relative;width:100%;text-align:left;padding:10px 26px 10px 10px}
+#session-select::after{content:"";position:absolute;right:12px;top:42%;width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+#session-select strong,.session-option strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:14px;font-weight:550;line-height:1.5}
+#session-select small,.session-option small{display:block;margin-top:4px;color:#5c6778;font-size:12px}
+#session-time:empty{display:none}
+#session-picker{position:fixed;inset:auto;margin:0;width:min(420px,calc(100vw - 24px));padding:0 8px 8px;border:1px solid var(--line);border-radius:10px;color:var(--text);box-shadow:0 8px 32px #24304029;overflow:auto;overscroll-behavior:contain}
+#session-picker header{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;padding:10px 6px;background:var(--panel);border-bottom:1px solid var(--line)}
+#session-refresh{font-size:12px;padding:4px 8px}
+#session-options h3{margin:12px 9px 4px;font-size:12px;color:var(--muted);font-weight:500}
+.session-option{display:block;width:100%;padding:11px 12px;text-align:left;border:1px solid transparent}
+.session-option[aria-current="true"]{background:var(--blue-bg);color:#2559b5;border-color:#d9e5fa}
+.session-option small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#session-next{display:block;width:100%;margin-top:8px}
 .single-view > .main{display:none}
 .single-view > .detail{grid-column:2;max-height:none;min-height:0}
 .workspace.single-view.detail-expanded{grid-template-columns:minmax(0,1fr)}

@@ -7,6 +7,7 @@ import asyncio
 from copy import deepcopy
 from contextlib import nullcontext
 import json
+import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,7 @@ EVENT_SUMMARY_FIELDS = ('text', 'tool_call_id', 'tool', 'skill', 'status', 'requ
 _NESTED_SUMMARY_FIELDS = {'resource_kind': ('resource', 'kind'), 'resource_skill': ('resource', 'skill'),
                           'delegation_bot': ('delegation', 'bot')}
 DEBUG_BODY_FIELDS = ('request', 'preparation', 'response', 'provider_response')
+SESSION_PREVIEW_LENGTH = 120
 
 
 def event_header(event):
@@ -484,15 +486,30 @@ class Store:
         """Read a session cursor without hydrating its history."""
         raise NotImplementedError
 
-    async def session_page(self, *, after=None, limit=100):
-        """Bounded administrative metadata index; never loads event bodies."""
-        if (after is not None and (not isinstance(after, str) or not after or len(after) > 255)
-                or type(limit) is not int or not 1 <= limit <= 100):
+    async def session_page(self, *, after=None, limit=100, order='id'):
+        """The recent view also projects a short excerpt of the first user utterance."""
+        if order not in ('id', 'recent') or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('Expected a session cursor and 1 <= limit <= 100')
-        rows = await self._session_page(after, limit + 1)
+        key = after
+        if after is not None:
+            if not isinstance(after, str) or not after or len(after) > (300 if order == 'recent' else 255):
+                raise ValueError('Invalid session cursor')
+            if order == 'recent':
+                stamp, _, sid = after.partition(':')
+                if not 1 <= len(sid) <= 255 or not math.isfinite(time_key := float(stamp)):
+                    raise ValueError('Invalid recent session cursor')
+                key = (time_key, sid)
+        rows = await self._session_page(key, limit + 1, order)
         page = rows[:limit]
-        return {'sessions': page, 'cursor': page[-1]['session_id'] if page else after,
-                'has_more': len(rows) > limit}
+        if order == 'recent':
+            for row in page:
+                text, filename = row.pop('opening_text'), row.pop('opening_file')
+                row['preview'] = (text or '').strip() or filename or ''
+        cursor = after
+        if page:
+            last = page[-1]
+            cursor = f"{last['updated_at']}:{last['session_id']}" if order == 'recent' else last['session_id']
+        return {'sessions': page, 'cursor': cursor, 'has_more': len(rows) > limit}
 
     async def event_headers(self, session_id, *, after_sequence=0, limit=100, run_id=None):
         """Bounded execution index; full event payloads are fetched separately."""
@@ -625,11 +642,23 @@ class MemoryStore(MemoryDeliveryStore, Store):
     async def session_metadata(self, session_id):
         return deepcopy(self.sessions.get(session_id))
 
-    async def _session_page(self, after, limit):
+    async def _session_page(self, after, limit, order):
         import heapq
-        keys = heapq.nsmallest(limit, (key for key in self.sessions if after is None or key > after))
-        return [{key: self.sessions[sid].get(key) for key in
+        recent = order == 'recent'
+        def sort_key(sid):
+            return (-self.sessions[sid]['updated_at'], sid) if recent else sid
+        boundary = (-after[0], after[1]) if recent and after else after
+        keys = heapq.nsmallest(limit, (sid for sid in self.sessions if boundary is None or sort_key(sid) > boundary),
+                               key=sort_key)
+        rows = [{key: self.sessions[sid].get(key) for key in
                  ('session_id', 'user_id', 'revision', 'last_sequence', 'updated_at')} for sid in keys]
+        if recent:
+            for row in rows:
+                first = next((e['payload'] for e in self.event_rows[row['session_id']] if e['type'] == 'user_utter'), {})
+                attachment = next(iter(first.get('attachments', [])), {})
+                row['opening_text'] = first.get('text', '')[:SESSION_PREVIEW_LENGTH]
+                row['opening_file'] = attachment.get('name', '')[:SESSION_PREVIEW_LENGTH]
+        return rows
 
     async def snapshot(self, session_id):
         return deepcopy(self.snapshots.get(session_id))
@@ -990,17 +1019,38 @@ class SQLStore(SQLDeliveryStore, Store):
                 return dict(row) if row else None
         return await self._io(query)
 
-    async def _session_page(self, after, limit):
+    async def _session_page(self, after, limit, order):
         def query():
             table = self.SQLSession.__table__
             statement = sa.select(table.c.session_id, table.c.user_id, table.c.revision,
                                   table.c.last_sequence, table.c.updated_at)
-            if after is not None:
-                statement = statement.where(table.c.session_id > after)
+            if order == 'recent':
+                if after is not None:
+                    stamp, sid = after
+                    statement = statement.where(sa.or_(table.c.updated_at < stamp,
+                        sa.and_(table.c.updated_at == stamp, table.c.session_id > sid)))
+                page = statement.order_by(table.c.updated_at.desc(), table.c.session_id).limit(limit).subquery()
+                events = self.SQLEvent.__table__
+                payload = self._json_payload(events)
+                # Find only this page's first user events, using the session/type/sequence index.
+                first = (sa.select(sa.func.min(events.c.sequence)).where(
+                    events.c.session_id == page.c.session_id, events.c.type == 'user_utter').correlate(page).scalar_subquery())
+                opening = page.outerjoin(events, sa.and_(events.c.session_id == page.c.session_id, events.c.sequence == first))
+                statement = sa.select(page,
+                    sa.func.substr(payload['text'].as_string(), 1, SESSION_PREVIEW_LENGTH).label('opening_text'),
+                    sa.func.substr(payload['attachments', 0, 'name'].as_string(), 1, SESSION_PREVIEW_LENGTH).label('opening_file')
+                ).select_from(opening).order_by(page.c.updated_at.desc(), page.c.session_id)
+            else:
+                if after is not None:
+                    statement = statement.where(table.c.session_id > after)
+                statement = statement.order_by(table.c.session_id).limit(limit)
             with self.engine.connect() as conn:
-                return [dict(row) for row in conn.execute(
-                    statement.order_by(table.c.session_id).limit(limit)).mappings()]
+                return [dict(row) for row in conn.execute(statement).mappings()]
         return await self._io(query)
+
+    def _json_payload(self, table):
+        return (sa.cast(table.c.payload, sa.JSON) if self.engine.dialect.name == 'postgresql'
+                else sa.type_coerce(table.c.payload, sa.JSON))
 
     async def snapshot(self, session_id):
         def query():
@@ -1016,8 +1066,7 @@ class SQLStore(SQLDeliveryStore, Store):
             columns = [c for c in table.c if c.name not in ('session_id', 'payload')]
             # Extract bounded scalars in SQL: large model/tool bodies never cross
             # the database connection during polling (SQLite, MySQL, PostgreSQL).
-            payload = (sa.cast(table.c.payload, sa.JSON) if self.engine.dialect.name == 'postgresql'
-                       else sa.type_coerce(table.c.payload, sa.JSON))
+            payload = self._json_payload(table)
             for key in EVENT_SUMMARY_FIELDS:
                 value = payload[_NESTED_SUMMARY_FIELDS[key]] if key in _NESTED_SUMMARY_FIELDS else payload[key]
                 scalar = value.as_string()

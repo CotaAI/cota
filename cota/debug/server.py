@@ -74,7 +74,8 @@ class WorkbenchServer:
                     data['multi_session'] = self.inspector.session_id is None and not delegation
                 elif kind == 'sessions' and self.inspector.session_id is None and not delegation:
                     data = await self.inspector.store.session_page(after=request.query.get('after'),
-                                                                   limit=int(request.query.get('limit', 100)))
+                                                                   limit=int(request.query.get('limit', 100)),
+                                                                   order=request.query.get('order', 'id'))
                 elif kind == 'events':
                     data = await inspector.events(int(request.query.get('after', 0)),
                                                       int(request.query.get('limit', 100)), request.query.get('run_id'))

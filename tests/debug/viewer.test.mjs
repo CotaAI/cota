@@ -64,7 +64,9 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     value: '', textContent: '', handlers: {}, children: [],
     classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
     addEventListener(kind, handler) { this.handlers[kind] = handler; },
-    setAttribute() {},
+    setAttribute(key, value) { this[key] = value; },
+    hidePopover() {}, focus() {},
+    querySelectorAll() { return this.children.filter(node => node.className === 'session-option'); },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
   });
@@ -76,7 +78,7 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     querySelector: node, createElement: node, addEventListener() {},
   };
   const context = {
-    document, URL, AbortController, location: {href},
+    document, window: {addEventListener() {}}, URL, AbortController, location: {href},
     setTimeout() { return 1; }, clearTimeout() {},
     fetch(url) {
       return new Promise(resolve => requests.push({url, reply(data) {
@@ -85,22 +87,42 @@ function viewerHarness(script = source, href = 'http://127.0.0.1/token/', sessio
     },
   };
   const instrumented = script.replaceAll('export function ', 'function ').replace(
-    "selectTab(returnEvent ? 'events' : 'dialogue'); renderEvents(); poll();",
-    'globalThis.viewer = {poll, initialize(id) { sessionsLoaded = true; resetSession(id); }, ' +
+    "selectTab('events'); renderEvents(); poll();",
+    'selectTab("events"); globalThis.viewer = {poll, loadSessions, chooseSession, initialize(id) { sessionsLoaded = true; resetSession(id); }, ' +
     'state() { return {selectedSession, cursor, ids: headers.map(row => row.event_id)}; }};',
   );
   runInNewContext(instrumented, context);
   context.viewer.initialize(session);
-  const select = document.getElementById('session-select'); select.value = session;
-  return {viewer: context.viewer, requests, changeSession(id) {
-    select.value = id; select.handlers.change();
-  }, click(id) { document.getElementById(id).handlers.click(); },
+  return {viewer: context.viewer, requests, changeSession: context.viewer.chooseSession,
+  click(id) { document.getElementById(id).handlers.click(); },
   text(id) { return document.getElementById(id).textContent; },
-  node(id) { return document.getElementById(id); }, select};
+  node(id) { return document.getElementById(id); }};
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const info = {bot: 'test', session_id: 'A', multi_session: true, metadata: {last_sequence: 1}};
+
+test('the picker shows dated opening messages, appends older sessions and opens their Events', async () => {
+  const ui = viewerHarness(source, undefined, null);
+  const row = (id, preview) => ({session_id:id, preview, updated_at:1700000000});
+  const first = ui.viewer.loadSessions();
+  assert.equal(ui.requests[0].url.searchParams.get('order'), 'recent');
+  ui.requests[0].reply({sessions:[row('A', '第一句话')], cursor:'1700000000:A', has_more:true});
+  await first;
+  assert.equal(ui.text('session-preview'), '第一句话');
+  assert.match(ui.text('session-time'), /2023/);
+  const more = ui.viewer.loadSessions('1700000000:A');
+  assert.equal(ui.requests[1].url.searchParams.get('after'), '1700000000:A');
+  ui.requests[1].reply({sessions:[row('B', '分镜.pdf')], has_more:false});
+  await more;
+  const options = ui.node('session-options').querySelectorAll('button');
+  assert.deepEqual(options.map(o => o.children[0].textContent), ['第一句话', '分镜.pdf']);
+  assert.equal(options[0]['aria-current'], 'true');
+  ui.click('tab-dialogue'); options[1].handlers.click();
+  assert.equal(ui.node('tab-events')['aria-selected'], 'true');
+  assert.equal(ui.text('session-preview'), '分镜.pdf');
+  assert.equal(ui.node('session-select').title, 'B');
+});
 
 test('delegations are visible before inspecting details and remain linked to the right run across pages', async () => {
   const ui = viewerHarness();
@@ -162,7 +184,7 @@ async function checkSessionSwitch(script) {
   request.reply({records: []});
   await poll; await settle();
   assert.equal(ui.viewer.state().selectedSession, 'B');
-  assert.equal(ui.select.value, 'B');
+  assert.equal(ui.node('session-select').title, 'B');
   assert.equal(request.url.searchParams.get('session_id'), 'B');
 }
 
@@ -192,8 +214,7 @@ test('an in-flight old-session event response cannot populate the new session', 
 });
 
 test('session interaction regressions detect the previous queued-switch and unguarded-poll behavior', async () => {
-  const queuedSwitch = source.replace('    resetSession(id);\n  });',
-    '    exclusive(async () => resetSession(id));\n  });');
+  const queuedSwitch = source.replace('    resetSession(id);\n', '    exclusive(async () => resetSession(id));\n');
   assert.notEqual(queuedSwitch, source);
   await assert.rejects(checkSessionSwitch(queuedSwitch), {name: 'AssertionError'});
   const unguardedPoll = source.replaceAll('        if (version !== sessionVersion) return;\n', '');
