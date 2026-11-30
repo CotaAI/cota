@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -26,7 +27,7 @@ _HEADERS = {
 class WorkbenchServer:
     def __init__(self, inspector):
         self.inspector = inspector
-        self.token = secrets.token_urlsafe(24)
+        self.token = os.environ.get('COTA_DEBUG_TOKEN') or secrets.token_urlsafe(24)
         self.origin = None
         self.runner = None
         self.query_lock = asyncio.Lock()
