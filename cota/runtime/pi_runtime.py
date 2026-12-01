@@ -159,7 +159,7 @@ class PiAgentRuntime:
         logger.warning('Pi reached the iteration limit (%s)', self.max_iterations)
         self.dst.append_event(BotUtterEvent(
             text=f'本轮处理已达到最大步骤限制（{self.max_iterations} 次模型决策），已停止。当前进度已记录，您可以在本会话中继续。',
-            metadata={'source': 'limit'}))
+            metadata=self.dst.reply_metadata('limit')))
 
     def _allowed_tools(self):
         # Policy changes revoke tool access even during an active run.
@@ -493,12 +493,8 @@ class PiAgentRuntime:
                 details = getattr(error, 'details', {})
                 text = json.dumps({'error': str(error), **details}, ensure_ascii=False) if details else str(error)
                 return {'content': [{'type': 'text', 'text': text}], 'details': details, 'isError': True}
-            send_metadata = {'source': 'tool'}
-            channel_metadata = self._trace.inbound_channel_metadata()
-            if channel_metadata:
-                send_metadata['channel_metadata'] = channel_metadata
             self.dst.append_event(BotUtterEvent(payload['args'].get('text', ''), attachments=references,
-                metadata=send_metadata, tool_event_id=self._trace.tool_source(payload['toolCallId']),
+                metadata=self.dst.reply_metadata('tool'), tool_event_id=self._trace.tool_source(payload['toolCallId']),
                 run_id=self.dst.execution['run_id']))
             await self._checkpoint()
             return {'content': [{'type': 'text', 'text': json.dumps({'attachments': references,
@@ -694,7 +690,7 @@ class PiAgentRuntime:
             if outcome.get('outputError') == 'invalid_model_output':
                 self.dst.append_event(BotUtterEvent(
                     '模型未能生成有效的回复，本轮已停止。已保存的工作会保留；这不代表任务已完成或附件已交付。',
-                    metadata={'source': 'runtime'}))
+                    metadata=self.dst.reply_metadata('runtime')))
             elif outcome['status'] == 'limited' and not outcome.get('hasFinalReply'):
                 self._finish_at_limit()
             status = outcome['status']

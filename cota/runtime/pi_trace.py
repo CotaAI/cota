@@ -29,12 +29,6 @@ class PiTraceRecorder:
         self._tool_started_at = {}
         self._tool_reply_hashes = {}
 
-    def inbound_channel_metadata(self):
-        for event in reversed(self.dst.events):
-            if event.type == 'user_utter':
-                return (event.payload.get('metadata') or {}).get('channel_metadata')
-        return None
-
     def next_request_sequence(self):
         run_id = self.dst.execution.get('run_id')
         if self._request_run_id != run_id:
@@ -82,12 +76,8 @@ class PiTraceRecorder:
         text = '\n'.join(block['text'] for block in message['content'] if block['type'] == 'text')
         if not text:
             return None  # Empty outputs are diagnostic-only.
-        bot_metadata = {'source': 'model'}
-        channel_metadata = self.inbound_channel_metadata()
-        if channel_metadata:
-            bot_metadata['channel_metadata'] = channel_metadata
-        event = BotUtterEvent(text, metadata=bot_metadata, llm=self._model_origin(),
-                         run_id=self.dst.execution['run_id'])
+        event = BotUtterEvent(text, metadata=self.dst.reply_metadata('model'), llm=self._model_origin(),
+                             run_id=self.dst.execution['run_id'])
         self.dst.append_event(event)
         pending['owner_id'] = event.event_id
         return event
@@ -174,10 +164,7 @@ class PiTraceRecorder:
                 if text:
                     # The carrier owns model context; this linked view owns
                     # public delivery. Both facts commit before tool effects.
-                    bot_metadata = {'source': 'model', 'request_id': pending['metadata']['request_id']}
-                    channel_metadata = self.inbound_channel_metadata()
-                    if channel_metadata:
-                        bot_metadata['channel_metadata'] = channel_metadata
+                    bot_metadata = self.dst.reply_metadata('model', request_id=pending['metadata']['request_id'])
                     self.dst.append_event(BotUtterEvent(text, metadata=bot_metadata,
                         llm_event_id=event.event_id, run_id=event.run_id))
             return event

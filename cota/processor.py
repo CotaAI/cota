@@ -223,7 +223,7 @@ class Processor:
             runtime.set_channel_callback(_bus_reply_cb)
 
         logger.info(f"Starting PiAgentRuntime for {inbound.session_key}...")
-        await self._run_runtime(runtime)
+        await self._run_runtime(runtime, trigger_id=runtime.input_event_id)
         logger.info("PiAgentRuntime completed")
 
         await self.save_tracker(self.dst)
@@ -255,7 +255,7 @@ class Processor:
                         metadata={**message.get('metadata', {}),
                                   **({'request_id': message['request_id']} if message.get('request_id') else {})}))
                 runtime.set_channel_callback(reply)
-        await self._run_runtime(runtime)
+        await self._run_runtime(runtime, trigger_id=runtime.group_trigger['input_event_id'])
         await self.save_tracker(self.dst)
         return self.dst.execution.get('status', 'recorded')
 
@@ -292,7 +292,7 @@ class Processor:
                 runtime.set_channel_callback(reply)
         from cota.store import ExecutionSuperseded
         try:
-            await self._run_runtime(runtime)
+            await self._run_runtime(runtime, trigger_id=runtime.group_trigger['input_event_id'])
         except ExecutionSuperseded:
             return 'recorded'  # no run or tool fact was committed; discard the detached branch
         await self.save_tracker(self.dst)
@@ -369,7 +369,7 @@ class Processor:
 
         await self.save_tracker(self.dst)
 
-    async def _run_runtime(self, runtime):
+    async def _run_runtime(self, runtime, *, trigger_id=None):
         from cota.runtime.pi_bridge import PiExecutionError, PiBridgeError
         from cota.events import BotUtterEvent
         try:
@@ -389,8 +389,13 @@ class Processor:
                 text = '上下文压缩未完成，本轮已停止。已保存的结果会保留；请处理问题后在本会话中继续。'
             elif isinstance(error, PiBridgeError):
                 text = '执行连接已中断，本轮已停止。请查看日志或 Debug 确认原因，再在本会话中继续。'
-            self.dst.append_event(BotUtterEvent(text=text, metadata={
-                'source': 'runtime_timeout' if timed_out else 'runtime_error'}))
+            # Legacy turns start from the latest input. Recorded turns supply
+            # their trigger explicitly, including for failures before run_started.
+            if trigger_id is None and (latest := self.dst.latest_user_event) is not None:
+                trigger_id = latest.event_id
+            source = 'runtime_timeout' if timed_out else 'runtime_error'
+            metadata = self.dst.reply_metadata(source, input_event_id=trigger_id)
+            self.dst.append_event(BotUtterEvent(text=text, metadata=metadata))
             await self.save_tracker(self.dst)
             await runtime.publish_committed()
 

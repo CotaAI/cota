@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock
 import pytest
 from cota.processor import Processor
+from cota.runtime.pi_bridge import PiBridge, PiBridgeError
 from cota.store import MemoryStore
 from cota.events import Event, BotUtterEvent, UserUtterEvent
 from tests.resource_fixtures import skill_result
@@ -90,11 +91,29 @@ async def test_model_failure_is_visible_but_state_remains_failed(mock_agent):
     store = MemoryStore()
     mock_agent._llm_mock.generate_chat.side_effect = RuntimeError('API timeout')
     channel = type('Channel', (), {'send_response': AsyncMock()})()
-    await Processor(mock_agent, store).handle_message(message(), channel)
+    incoming = message()
+    incoming.metadata = {'thread_id': 'support'}
+    await Processor(mock_agent, store).handle_message(incoming, channel)
     stored = await store.export_session('s')
     assert stored['execution']['status'] == 'failed'
     assert '错误' in (await store.history('s'))[-1]['payload']['text']
     channel.send_response.assert_awaited_once()
+    assert channel.send_response.await_args.args[1]['metadata']['channel_metadata'] == incoming.metadata
+
+
+@pytest.mark.parametrize('error,source', [
+    (TimeoutError('timed out'), 'runtime_timeout'),
+    (PiBridgeError('disconnected'), 'runtime_error'),
+])
+async def test_runtime_failure_keeps_trigger_route_in_store_and_on_bus(mock_agent, monkeypatch, error, source):
+    store, bus = MemoryStore(), MessageBus()
+    route = {'thread_id': 'support'}
+    monkeypatch.setattr(PiBridge, 'run', AsyncMock(side_effect=error))
+    await Processor(mock_agent, store, bus).handle_inbound_message(InboundMessage(
+        'web', 'user', 'room', 'help', metadata=route))
+    reply = await bus.consume_outbound(timeout=1)
+    stored = await store.event_by_id('web:room', reply.event_id)
+    assert stored['payload']['metadata'] == reply.metadata == {'source': source, 'channel_metadata': route}
 
 
 @pytest.mark.asyncio

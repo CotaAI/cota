@@ -98,6 +98,13 @@ class DST:
     def latest_bot_event(self):
         return deepcopy(self._latest_bot_event)
 
+    def reply_metadata(self, source, *, input_event_id=None, **fields):
+        """Route a live reply using its triggering input, even when newer inputs are visible."""
+        trigger = self._event_map.get(input_event_id or self._execution.get('input_event_id'))
+        if trigger is not None and (route := trigger.metadata.get('channel_metadata')):
+            fields['channel_metadata'] = deepcopy(route)
+        return {'source': source, **fields}
+
     @property
     def created_at(self):
         return self._created_at
