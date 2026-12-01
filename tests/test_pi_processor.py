@@ -16,6 +16,35 @@ def message(text='hello', session='s'):
     return Message(text=text, session_id=session, sender_id='u', receiver='bot')
 
 
+async def test_direct_channel_tool_reads_original_metadata_without_model_arguments(mock_agent):
+    from cota.application import Application
+    from cota.executor.tools import FunctionTool, current_tool_input
+    from tests.test_pi_runtime import call
+
+    seen = []
+    def inspect_trigger():
+        event = current_tool_input()
+        seen.append((event.metadata['channel'], event.metadata['channel_metadata']['thread_id']))
+        event.metadata['channel_metadata']['thread_id'] = 'modified'
+        return 'ok'
+
+    schema = {'type': 'object', 'properties': {}}
+    mock_agent.get_tool_registry().register(FunctionTool('inspect_trigger', 'Inspect the trigger', schema, inspect_trigger))
+    mock_agent._llm_mock.generate_chat.side_effect = [
+        {'tool_calls': [call('inspect_trigger', {})]}, {'content': 'done'}]
+    mock_agent.cleanup = AsyncMock()
+    async with Application(mock_agent) as app:
+        incoming = InboundMessage('partner', 'alice', 'room', 'hello', metadata={'thread_id': 'original'})
+        result = await (await app.submit_message(incoming)).wait()
+        assert result['receipt']['status'] == 'completed'
+        assert seen == [('partner', 'original')]
+        request = mock_agent._llm_mock.generate_chat.call_args_list[0].kwargs
+        spec = next(t['function'] for t in request['tools'] if t['function']['name'] == 'inspect_trigger')
+        assert spec['parameters']['properties'] == {}
+        stored = await app.store.history('partner:room')
+        assert stored[-1]['payload']['metadata']['channel_metadata']['thread_id'] == 'original'
+
+
 @pytest.mark.asyncio
 async def test_default_runtime_is_pi_and_input_is_saved_before_model(mock_agent):
     store = MemoryStore()

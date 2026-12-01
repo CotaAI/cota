@@ -272,15 +272,20 @@ def test_annotation_export_preserves_attachment_only_turns(tmp_path):
 def test_send_files_is_hidden_when_target_channel_cannot_deliver(mock_agent, tmp_path):
     from cota.executor.environment import ExecutionEnvironment
     from cota.dst import DST
-    from cota.events import UserUtterEvent
+    from cota.events import Event, UserUtterEvent
     from cota.runtime.pi_runtime import PiAgentRuntime
     mock_agent.files = files_class()(tmp_path / 'files')
     mock_agent.deploy = 'personal'
     mock_agent.environment = ExecutionEnvironment('machine', str(tmp_path))
     mock_agent._attachment_channels = {'feishu':False}
     dst = DST('s', mock_agent)
-    dst.append_event(UserUtterEvent('发文件', metadata={'channel':'feishu'}))
-    assert not PiAgentRuntime(mock_agent, dst, 's')._files_allowed()
+    trigger = UserUtterEvent('发文件', metadata={'channel':'feishu'})
+    dst.append_event(trigger)
+    runtime = PiAgentRuntime(mock_agent, dst, 's')
+    assert not runtime._files_allowed()
+    dst.append_event(UserUtterEvent('newer', metadata={'channel':'web'}))
+    dst.append_event(Event('run_started', {'input_event_id': trigger.event_id}, run_id='retry'))
+    assert not runtime._files_allowed()
 
 
 @pytest.mark.asyncio

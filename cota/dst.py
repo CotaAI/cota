@@ -95,6 +95,11 @@ class DST:
         return deepcopy(self._latest_user_event)
 
     @property
+    def execution_input(self) -> Optional[Event]:
+        """Detached input referenced by run_started, including a late retry."""
+        return deepcopy(self._event_map.get(self._execution.get('input_event_id')))
+
+    @property
     def latest_bot_event(self):
         return deepcopy(self._latest_bot_event)
 

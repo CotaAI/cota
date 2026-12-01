@@ -351,11 +351,6 @@ class Processor:
 
         runtime = await self._create_runtime(session_id)
 
-        if channel and hasattr(channel, 'context_tools'):
-            tools = channel.context_tools(self.dst)
-            if tools:
-                runtime.register_session_tools(tools)
-
         if channel:
             if getattr(channel, 'supports_streaming', False):
                 async def stream_cb(frame):

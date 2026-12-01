@@ -80,7 +80,6 @@ class PiAgentRuntime:
         self._channel_callback = None
         self._stream_callback = None
         self._stream_request_id = None
-        self._session_tools = {}
         registry = agent.get_tool_registry()
         registry.validate()
         self._tool_registry = copy(registry)
@@ -119,18 +118,6 @@ class PiAgentRuntime:
     def set_stream_callback(self, callback):
         """Bind an optional, ephemeral preview sink; never a durable delivery."""
         self._stream_callback = callback
-
-    def register_session_tools(self, tools):
-        """Add session-scoped tools provided by the channel or other context sources."""
-        for tool in tools:
-            name = tool.name
-            if name in NATIVE_TOOLS or name in RUNTIME_TOOLS:
-                raise ValueError(f'Session tool {name} conflicts with platform tools')
-            if name in self._tool_registry._tools:
-                raise ValueError(f'Session tool {name} conflicts with registered tools')
-            if name in self._session_tools:
-                raise ValueError(f'Session tool {name} is already registered')
-            self._session_tools[name] = tool
 
     def _get_user_query(self):
         if self.group_trigger:
@@ -179,7 +166,6 @@ class PiAgentRuntime:
         registry = self.agent.get_tool_registry()
         live_names = {tool.name for tool in registry.get_allowed_tools()}
         tools = [tool for tool in self._tool_registry.get_allowed_tools() if tool.name in live_names]
-        tools.extend(self._session_tools.values())
         if (self._schedule_tool is not None and self.agent.scheduler_enabled
                 and self._schedule_tool.scheduler is self.agent.scheduler
                 and registry.is_allowed('schedule') and self._tool_registry.is_allowed('schedule')):
@@ -221,7 +207,7 @@ class PiAgentRuntime:
         return result
 
     def _files_allowed(self):
-        event = self.dst.latest_user_event
+        event = self.dst.execution_input or self.dst.latest_user_event
         channel = event.metadata.get('channel') if event is not None else None
         if event is not None and is_scheduled_session(self.session_id):
             route = (event.metadata.get('schedule') or {}).get('route') or {}
@@ -263,8 +249,6 @@ class PiAgentRuntime:
         for tool in sorted(self._tool_registry.list_tools(), key=lambda tool: tool.name):
             add(tool.name, 'application', tool.name in allowed,
                 'Disabled by tools policy' if tool.enabled else 'Disabled by application')
-        for tool in sorted(self._session_tools.values(), key=lambda tool: tool.name):
-            add(tool.name, 'session', True, '')
         return rows
 
     @property
@@ -597,7 +581,7 @@ class PiAgentRuntime:
             raw_result = await tool.execute(task=args['task'], store=self._execution_store, start=start,
                                             parent_session_id=self.session_id)
         else:
-            raw_result = await ToolWrapper(tool)(**args)
+            raw_result = await ToolWrapper(tool, input_event=self.dst.execution_input)(**args)
         if isinstance(raw_result, dict) and isinstance(raw_result.get('content'), list):
             model_result = {**raw_result, 'details': raw_result.get('details', {}),
                             'isError': bool(raw_result.get('isError'))}

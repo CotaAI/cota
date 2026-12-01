@@ -2,11 +2,21 @@
 
 import logging
 import asyncio
+from contextvars import ContextVar
 from copy import copy
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Callable
 
+from cota.events import Event
+
 logger = logging.getLogger(__name__)
+
+_tool_input: ContextVar[Optional[Event]] = ContextVar("cota_tool_input", default=None)
+
+
+def current_tool_input() -> Optional[Event]:
+    """Return this Python tool call's detached input event, if bound by the runtime."""
+    return _tool_input.get()
 
 
 def create_tool_schema(
@@ -147,8 +157,9 @@ class ToolWrapper:
     Handles async/sync execution and result normalization.
     """
 
-    def __init__(self, tool: Tool):
+    def __init__(self, tool: Tool, *, input_event: Optional[Event] = None):
         self.tool = tool
+        self._input_event = input_event
 
     @property
     def name(self) -> str:
@@ -168,14 +179,14 @@ class ToolWrapper:
         Native Pi result objects pass through. Application data is serialized
         by the runtime; this adapter defines no separate result protocol.
         """
+        token = _tool_input.set(self._input_event)
         try:
-            result = await self.tool.execute(**kwargs)
-
-            return result
-
+            return await self.tool.execute(**kwargs)
         except Exception as e:
             logger.error(f"Tool {self.name} execution failed: {e}")
             return {"content": [{"type": "text", "text": str(e)}], "details": {}, "isError": True}
+        finally:
+            _tool_input.reset(token)
 
 
 class FunctionTool(Tool):

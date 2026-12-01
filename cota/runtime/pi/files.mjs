@@ -10,7 +10,7 @@ export function createSendFilesTool(execute, limits = {}) {
     throw new Error('File limits must be positive safe integers');
   return {
     name: 'send_files', label: 'Send files',
-    description: `Attach one to ${maxAttachments} existing workspace files to the current reply. Maximum per file: ${maxFileBytes} bytes. Check/export artifacts within this limit before attaching; an oversized artifact must be reduced and revalidated first. Files are copied, not exposed as arbitrary paths. Optional text accompanies the attachments. Delivery is handled by the reply mechanism; do not claim confirmed receipt or repeat the text afterwards.`,
+    description: `Send one to ${maxAttachments} existing workspace files as a separate message in the current conversation. Maximum per file: ${maxFileBytes} bytes. Reduce and recheck oversized files first. This call copies the files and commits the attachment message with any optional text for delivery. Success confirms submission only. A final text reply is a separate message. Avoid resending the files, repeating the caption, or claiming confirmed receipt.`,
     parameters: Type.Object({
       paths: Type.Array(Type.String({minLength: 1}), {minItems: 1, maxItems: maxAttachments}),
       text: Type.Optional(Type.String({maxLength: 32768})),

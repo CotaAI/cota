@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -304,8 +305,18 @@ async def test_unfinished_group_run_after_restart_is_interrupted_not_recorded(mo
     assert receipt['run_id'] == 'unfinished'
 
 
-@pytest.mark.parametrize('older_route', [{'thread_id': 'older'}, {}])
+@pytest.mark.parametrize('older_route', [{'thread_id': 'older', 'parent_chat': 'main-room'}, {}])
 async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, older_route):
+    from cota.executor.tools import FunctionTool, current_tool_input
+    from tests.test_pi_runtime import call
+
+    seen = []
+    def inspect_trigger():
+        event = current_tool_input()
+        seen.append((event.text, event.metadata))
+        return 'ok'
+    mock_agent.get_tool_registry().register(FunctionTool(
+        'inspect_trigger', 'Inspect the triggering message', {'type': 'object', 'properties': {}}, inspect_trigger))
     entered, release = asyncio.Event(), asyncio.Event()
     async def model(**kwargs):
         entered.set()
@@ -328,12 +339,20 @@ async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, ol
             release.set()
         await first.wait()
         await (await app.submit_message(newer)).wait()
+        mock_agent._llm_mock.generate_chat.side_effect = [
+            {'tool_calls': [call('inspect_trigger', {})]}, {'content': 'done'}]
         on_reply = AsyncMock()
-        retried = await app.submit_message(older, on_reply=on_reply)
+        retried = await app.submit_message(replace(older, metadata={'thread_id': 'redelivery'}), on_reply=on_reply)
         result = await retried.wait()
         assert result['receipt']['status'] == 'completed'
-        assert mock_agent._llm_mock.generate_chat.await_count == 3
-        users = [m for m in mock_agent._llm_mock.generate_chat.call_args.kwargs['messages']
+        assert mock_agent._llm_mock.generate_chat.await_count == 4
+        assert len(seen) == 1
+        text, metadata = seen[0]
+        assert (text, metadata['message_id'], metadata['sender_id'], metadata['chat_id']) == ('older question', 'a', 'a', 'g')
+        assert metadata.get('channel_metadata', {}) == older_route
+        request = mock_agent._llm_mock.generate_chat.call_args_list[-2].kwargs
+        assert 'main-room' not in str(request['messages'])
+        users = [m for m in request['messages']
                  if m['role'] == 'user' and isinstance(m['content'], str)]
         assert 'older question' in users[-1]['content']
         on_reply.assert_awaited_once()

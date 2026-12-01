@@ -128,9 +128,8 @@ class GroupConversation:
                 metadata = {'mode': 'group', 'sender': 'user', 'sender_id': inbound.sender_id,
                             'channel': inbound.channel, 'chat_id': inbound.chat_id,
                             'message_id': inbound.message_id, 'mentioned': inbound.mentioned}
-                thread = (inbound.metadata or {}).get('thread_id')
-                if thread is not None:
-                    metadata['channel_metadata'] = {'thread_id': thread}
+                if inbound.metadata:
+                    metadata['channel_metadata'] = inbound.metadata
                 if inbound.media:
                     metadata['media'] = inbound.media
                 for key in ('sender_name', 'reply_to'):

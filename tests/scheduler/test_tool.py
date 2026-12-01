@@ -157,17 +157,25 @@ async def test_history_includes_host_delivery_state_for_sdk_invocation(mock_agen
     assert fact.payload['result']['occurrences'][0]['delivery'] == 'delivered'
 
 
-async def test_group_intake_persists_thread_for_later_mention_execution(mock_agent):
-    from cota.application import Application
+async def test_group_metadata_is_preserved_but_cannot_override_the_schedule_target(mock_agent):
+    from tests.integration.test_delivery_application import application
 
     mock_agent.dialogue['mode'] = 'group'
     mock_agent.cleanup = AsyncMock()
-    async with Application(mock_agent) as app:
-        inbound = InboundMessage('channel1', 'alice', 'r', 'remind me', mentioned=True,
-                                 metadata={'thread_id': '123', 'other': 'unrelated'})
+    mock_agent.scheduler_enabled = True
+    app, configure = application(mock_agent, AsyncMock())
+    await app.start(configure)
+    try:
+        inbound = InboundMessage('feishu', 'alice', 'r', 'remind me', mentioned=True,
+                                 metadata={'thread_id': '123', 'chat_id': 'other-room', 'scope': 'other-account'})
         await (await app.submit_message(inbound)).wait()
         tracker = await app.store.load(inbound.session_key)
-        assert tracker.latest_user_event.metadata.get('channel_metadata') == {'thread_id': '123'}
+        metadata = tracker.latest_user_event.metadata
+        assert metadata['channel_metadata'] == inbound.metadata
+        route = mock_agent.scheduler.route(metadata['channel'], metadata['chat_id'], metadata['channel_metadata'])
+        assert route == {'channel': 'feishu', 'scope': 'cli_test', 'chat_id': 'r', 'thread_id': '123'}
+    finally:
+        await app.close()
 
 
 async def test_model_cannot_inject_scheduler_authority_or_precheck(mock_agent):

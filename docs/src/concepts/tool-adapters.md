@@ -159,6 +159,19 @@ agent.get_tool_registry().register(FunctionTool(
 
 每轮执行通过 `for_execution(user_id)` 创建独立工具视图，避免并发会话互相覆盖用户绑定。需要额外共享状态的自定义工具应明确其并发与清理行为。
 
+Python 工具函数和 `Tool.execute()` 均可通过 `current_tool_input()` 读取本轮触发消息的独立副本，未绑定消息时返回 `None`。群聊重试时，它仍指向最初触发该轮的消息。渠道工具可以使用消息中已记录的 `channel`、`chat_id` 和自定义渠道字段决定如何路由。下面的函数读取渠道提供的线程 ID。
+
+```python
+from cota.executor.tools import current_tool_input
+
+def current_thread_id():
+    event = current_tool_input()
+    if event is not None:
+        return (event.metadata.get("channel_metadata") or {}).get("thread_id")
+```
+
+原先通过 `channel.context_tools(dst)` 提供的工具，迁移时在 Bot 初始化阶段用 `agent.get_tool_registry().register(...)` 注册一次即可。这些工具沿用 Bot 已有的工具权限配置。
+
 ## 权限与可用性
 
 `ToolRegistry.get_allowed_tools()` 同时检查 `enabled` 与 `ToolPolicy`。普通工具的 deny 优先于 allow；省略 allow 表示不额外收窄。内置 `web_fetch`、`image_generate`、`image_understand` 与应用注册的自定义工具均受 allow/deny 控制。Pi 八个基础工具由 `environment` 决定，不受扩展工具的 allow/deny 控制；在这两个列表中填写基础工具名称会报配置错误。
