@@ -493,8 +493,12 @@ class PiAgentRuntime:
                 details = getattr(error, 'details', {})
                 text = json.dumps({'error': str(error), **details}, ensure_ascii=False) if details else str(error)
                 return {'content': [{'type': 'text', 'text': text}], 'details': details, 'isError': True}
+            send_metadata = {'source': 'tool'}
+            channel_metadata = self._trace.inbound_channel_metadata()
+            if channel_metadata:
+                send_metadata['channel_metadata'] = channel_metadata
             self.dst.append_event(BotUtterEvent(payload['args'].get('text', ''), attachments=references,
-                metadata={'source': 'tool'}, tool_event_id=self._trace.tool_source(payload['toolCallId']),
+                metadata=send_metadata, tool_event_id=self._trace.tool_source(payload['toolCallId']),
                 run_id=self.dst.execution['run_id']))
             await self._checkpoint()
             return {'content': [{'type': 'text', 'text': json.dumps({'attachments': references,
