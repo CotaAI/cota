@@ -5,6 +5,26 @@ import pytest
 import sqlalchemy as sa
 
 from cota.store import MemoryStore, SQLStore
+from cota.llm.metrics import request_metrics
+
+
+def test_responses_request_counts_dialogue_tools_and_images():
+    metrics = request_metrics({'input': [
+        {'role': 'developer', 'content': 'instruction'},
+        {'role': 'user', 'content': [
+            {'type': 'input_text', 'text': 'question'},
+            {'type': 'input_image', 'image_url': 'data:image/png;base64,YWJj'},
+        ]},
+        {'type': 'reasoning', 'encrypted_content': 'opaque'},
+        {'type': 'function_call', 'name': 'probe', 'arguments': '{}', 'call_id': 'call_probe'},
+        {'type': 'function_call_output', 'call_id': 'call_probe', 'output': 'tool output'},
+    ]})
+    assert metrics['sections']['system'] == len('instruction')
+    assert metrics['sections']['user'] == len('question')
+    assert metrics['sections']['tool_results'] == len('tool output')
+    assert metrics['sections']['assistant'] > 0
+    assert metrics['images'] == 1
+    assert metrics['inline_image_bytes'] == 3
 
 
 @pytest.fixture(params=['memory', 'sqlite'])

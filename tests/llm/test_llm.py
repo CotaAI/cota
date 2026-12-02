@@ -1,6 +1,7 @@
 """Tests for cota.llm — LLM, LLMClientFactory"""
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from cota.llm.llm import LLM
 from cota.llm.factory import LLMClientFactory
@@ -53,6 +54,74 @@ class TestLLM:
     def test_init_creates_client(self):
         llm = LLM(_BASE_CONFIG)
         assert llm.client is not None
+
+    @pytest.mark.asyncio
+    async def test_chat_completions_accepts_explicit_reasoning_effort(self, monkeypatch):
+        llm = LLM({**_BASE_CONFIG, 'model': 'gpt-6.1-terra', 'reasoning_effort': 'none'})
+        create = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content='ok', tool_calls=None))
+        ]))
+        monkeypatch.setattr(llm.client.client.chat.completions, 'create', create)
+        try:
+            assert llm.pi_provider()['reasoningEffort'] == 'none'
+            await llm.generate_chat(messages=[{'role': 'user', 'content': 'Test'}])
+        finally:
+            await llm.close()
+        assert create.await_args.kwargs['reasoning_effort'] == 'none'
+        assert 'max_completion_tokens' in create.await_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_responses_endpoint_keeps_auxiliary_calls_on_responses(self, monkeypatch):
+        llm = LLM({**_BASE_CONFIG, 'type': 'openai-responses', 'model': 'gpt-6.2-sol',
+                   'reasoning_effort': 'low'})
+        assert llm.pi_provider()['api'] == 'openai-responses'
+        assert llm.pi_provider()['reasoningEffort'] == 'low'
+        create = AsyncMock(return_value=SimpleNamespace(
+            status='completed', output_text='{}', output=[], usage=None))
+        monkeypatch.setattr(llm.client.client.responses, 'create', create)
+        try:
+            result = await llm.generate_chat(
+                messages=[{'role': 'system', 'content': 'Return JSON.'},
+                          {'role': 'user', 'content': 'Use this empty object.'}],
+                response_format={'type': 'json_object'})
+        finally:
+            await llm.close()
+        assert result['content'] == '{}'
+        assert result['finish_reason'] == 'stop'
+        request = create.await_args.kwargs
+        assert request['input'][0] == {'role': 'developer', 'content': 'Return JSON.'}
+        assert request['reasoning'] == {'effort': 'low'}
+        assert request['text'] == {'format': {'type': 'json_object'}}
+        assert request['store'] is False
+
+    @pytest.mark.asyncio
+    async def test_responses_replays_python_tool_calls_with_the_original_id(self, monkeypatch):
+        llm = LLM({**_BASE_CONFIG, 'type': 'openai-responses'})
+        create = AsyncMock(side_effect=[
+            SimpleNamespace(status='completed', output_text='', usage=None, output=[
+                SimpleNamespace(type='function_call', call_id='call_probe', name='probe', arguments='{}')]),
+            SimpleNamespace(status='completed', output_text='done', usage=None, output=[]),
+        ])
+        monkeypatch.setattr(llm.client.client.responses, 'create', create)
+        tools = [{'type': 'function', 'function': {'name': 'probe', 'parameters': {
+            'type': 'object', 'properties': {'text': {'type': 'string'}}}}}]
+        user = {'role': 'user', 'content': 'Probe'}
+        try:
+            result = await llm.generate_chat(messages=[user], tools=tools)
+            assert result['finish_reason'] == 'tool_calls'
+            result = await llm.generate_chat(messages=[
+                user, {'role': 'assistant', 'tool_calls': result['tool_calls']},
+                {'role': 'tool', 'tool_call_id': 'call_probe', 'content': 'tool result'},
+            ], tools=tools)
+        finally:
+            await llm.close()
+        assert result['content'] == 'done'
+        request = create.await_args.kwargs
+        assert request['tools'][0]['strict'] is False
+        assert request['input'][1:] == [
+            {'type': 'function_call', 'call_id': 'call_probe', 'name': 'probe', 'arguments': '{}'},
+            {'type': 'function_call_output', 'call_id': 'call_probe', 'output': 'tool result'},
+        ]
 
     @pytest.mark.asyncio
     async def test_generate_chat(self):

@@ -38,12 +38,16 @@ class LLM:
         transport. They are not silently treated as compatible streaming APIs.
         """
         from .openai import OpenAIClient
-        if type(self.client) is not OpenAIClient:
+        from .openai_responses import OpenAIResponsesClient
+        if type(self.client) not in (OpenAIClient, OpenAIResponsesClient):
             return None
+        protocol = {'api': 'openai-responses'} if type(self.client) is OpenAIResponsesClient else {}
+        if self.client.reasoning_effort is not None:
+            protocol['reasoningEffort'] = self.client.reasoning_effort
         return {'apiKey': self.client.client.api_key, 'baseUrl': str(self.client.client.base_url),
                 'model': self.client.model, 'thinking': self.client.thinking,
                 'vision': self.supports_images, 'timeoutSeconds': self.timeout_seconds,
-                'maxRetries': self.max_retries}
+                'maxRetries': self.max_retries, **protocol}
 
     async def generate_chat(
         self, 

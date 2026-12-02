@@ -5,6 +5,7 @@ import re
 
 from .base import LLMClient
 from .openai import OpenAIClient, OpenAIRAGClient
+from .openai_responses import OpenAIResponsesClient
 from .anthropic import AnthropicClient
 from .custom import CustomHttpClient
 from .limits import request_limits
@@ -50,6 +51,13 @@ class LLMClientFactory:
                 base_url=base_url,
                 model=model,
                 thinking=thinking, timeout_seconds=timeout, max_retries=retries,
+                reasoning_effort=config.get('reasoning_effort'),
+            )
+        elif client_type == 'openai-responses':
+            return OpenAIResponsesClient(
+                api_key=api_key, base_url=base_url, model=model,
+                reasoning_effort=config.get('reasoning_effort'),
+                timeout_seconds=timeout, max_retries=retries,
             )
         elif client_type == 'anthropic':
             return AnthropicClient(

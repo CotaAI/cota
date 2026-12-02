@@ -61,19 +61,22 @@ base_store:
 
 | `type` | 支持字段 |
 | --- | --- |
-| `openai`（默认） | `key`、`apibase`、`model`、可选 `thinking`、`timeout_seconds`、`max_retries` |
-| `openai-rag` | 上述字段，加必填 `knowledge_id` 和可选 `rag_prompt` |
+| `openai`（默认） | `key`、`apibase`、`model`、可选 `thinking`、`reasoning_effort`、`timeout_seconds`、`max_retries` |
+| `openai-responses` | `key`、`apibase`、`model`、可选 `reasoning_effort`、`timeout_seconds`、`max_retries` |
+| `openai-rag` | `key`、`apibase`、`model`、`knowledge_id`、可选 `rag_prompt`、`thinking`、`timeout_seconds`、`max_retries` |
 | `custom` | `key`、完整 HTTP URL `apibase`、`model`；支持本地 `timeout_seconds`，其余业务配置传入 JSON 请求体 |
 
 OpenAI 类型的 `apibase` 为 API base URL；custom 类型直接 POST 到该 URL。custom 服务应返回 `content` 和可选的 OpenAI 风格 `tool_calls`。`openai-rag` 依赖服务商支持 retrieval 扩展。不是所有看起来兼容 OpenAI 的服务都支持工具调用或该扩展。
 
-`max_tokens` 等每轮对话设置放在 `agent.yml` 的 `dialogue` 中；它们不是 openai factory 自动透传的额外字段。主对话和压缩摘要使用普通 openai 端点时，由 Node 中的 Pi 官方 provider 发起流式请求；Policy、评测等 Python 辅助调用仍使用 Python 模型接口。Python 专用 custom/openai-rag 保留现有传输。LLM 使用完成后由 Agent cleanup 关闭。
+`openai` 使用 `/chat/completions`。`openai-responses` 使用 `/responses`，适合需要在 Responses API 上调用工具的模型，例如 `gpt-6.2-sol` 和 `gpt-6.2-astra`。两种类型的 `apibase` 都填写 API 基础地址。为 GPT-6.2 配置 `reasoning_effort: low` 可以限制推理开销。其他模型请按端点支持的值配置。
+
+`max_tokens` 等每轮对话设置放在 `agent.yml` 的 `dialogue` 中。主对话和压缩摘要使用 `openai` 或 `openai-responses` 端点时，由 Node 中的 Pi provider 发起流式请求。Policy、评测等辅助调用走相应的 Python 模型接口，custom/openai-rag 使用各自的 Python 适配器。
 
 ### 请求时限与重试
 
 `llms.<name>.timeout_seconds` 默认 **180 秒**，为单次逻辑模型调用的总时限，包含请求准备、网络等待、完整响应读取，以及 SDK 的重试和退避。持续返回空行保活也不能延长总时限。它与 `agent.yml` 的整轮 `dialogue.run_timeout_seconds` 独立，先达到的限制生效；超时明确失败，不自动重跑工具或整个任务。
 
-OpenAI / openai-rag 的 `max_retries` 默认 **0**，不沿用 SDK 隐式重试；可显式配置 0–5 次，由官方 SDK 决定可重试的连接错误和 HTTP 状态。重试仍受同一个总时限约束，可能产生额外模型调用成本。custom 不提供自动重试，只接受 `max_retries: 0`。这些本地控制字段与 `vision`、`context_window` 均不发送到 custom 请求体。
+`openai`、`openai-responses`、`openai-rag` 的 `max_retries` 默认 **0**，不沿用 SDK 隐式重试；可显式配置 0–5 次，由官方 SDK 决定可重试的连接错误和 HTTP 状态。重试仍受同一个总时限约束，可能产生额外模型调用成本。custom 不提供自动重试，只接受 `max_retries: 0`。这些本地控制字段与 `vision`、`context_window` 均不发送到 custom 请求体。
 
 ```yaml
 llms:

@@ -152,6 +152,48 @@ test('native tool continuation refreshes policy and preserves Pi thinking',async
   assert.equal(f.rpcCalls.filter(c=>c.method==='model_complete').length,2);
 });
 
+test('Chat Completions passes the configured reasoning effort', async t => {
+  const f = await fixture(t, (_req, res) => done(res));
+  delete f.options.provider.thinking;
+  f.options.provider.reasoningEffort = 'none';
+  const result = await runAgent(f.options, f.rpc);
+  assert.equal(result.status, 'completed');
+  assert.equal(f.requests[0].url, '/v1/chat/completions');
+  assert.equal(f.requests[0].body.reasoning_effort, 'none');
+});
+
+test('Responses uses the same tool loop and returns the original call ID', async t => {
+  const items = [
+    {type:'reasoning', id:'rs_probe', summary:[], encrypted_content:'opaque'},
+    {type:'function_call', id:'fc_probe', call_id:'call_probe', name:'act', arguments:'{"n":1}', status:'completed'},
+  ];
+  const answer = {type:'message', id:'msg_probe', role:'assistant', status:'completed',
+    content:[{type:'output_text', text:'done', annotations:[]}]};
+  const f = await fixture(t, (_req, res, n) => {
+    const output = n === 1 ? items : [answer];
+    sse(res);
+    output.forEach((item, output_index) => {
+      const event = {type:'response.output_item.done', item, output_index};
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+    const done = {type:'response.completed', response:{id:`resp_${n}`, status:'completed', output}};
+    res.end(`event: ${done.type}\ndata: ${JSON.stringify(done)}\n\n`);
+  });
+  delete f.options.provider.thinking;
+  Object.assign(f.options.provider, {api:'openai-responses', model:'gpt-6.2-sol', reasoningEffort:'low'});
+  const result = await runAgent(f.options, f.rpc);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(f.toolCalls.length, 1);
+  assert.deepEqual(f.requests.map(r => r.url), ['/v1/responses', '/v1/responses']);
+  assert.equal(f.requests[0].body.reasoning.effort, 'low');
+  assert.equal(f.requests[0].body.thinking, undefined);
+  assert.equal(f.requests[0].body.store, false);
+  const continuation = f.requests[1].body.input;
+  assert(continuation.some(item => item.type === 'reasoning' && item.encrypted_content === 'opaque'));
+  assert(continuation.some(item => item.type === 'function_call_output' && item.call_id === 'call_probe' && item.output === 'acted'));
+});
+
 test('total deadline aborts whitespace keepalive and never executes partial tool calls',async t=>{
   const f=await fixture(t,async(_req,res)=>{sse(res);res.write(chunk({tool_calls:[{index:0,id:'tool-1',type:'function',function:{name:'act',arguments:'{"n":1}'}}]}));const timer=setInterval(()=>res.write(': keepalive\n\n'),10);res.on('close',()=>clearInterval(timer));});
   f.options.provider.timeoutSeconds=.12;

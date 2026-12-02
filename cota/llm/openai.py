@@ -12,15 +12,20 @@ logger = logging.getLogger(__name__)
 
 class OpenAIClient(LLMClient):
     def __init__(self, api_key: Text, base_url: Text, model: Text, thinking: Optional[Text] = None,
-                 timeout_seconds=DEFAULT_TIMEOUT_SECONDS, max_retries=DEFAULT_MAX_RETRIES):
+                 timeout_seconds=DEFAULT_TIMEOUT_SECONDS, max_retries=DEFAULT_MAX_RETRIES, *,
+                 reasoning_effort=None):
+        if reasoning_effort is not None and reasoning_effort not in (
+                'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+            raise ValueError('endpoints.yml reasoning_effort is not a supported OpenAI effort')
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient
         self.timeout_seconds, self.max_retries = timeout_seconds, max_retries
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout_seconds,
             max_retries=max_retries, http_client=DefaultAsyncHttpxClient(event_hooks={
                 'request': [provider_attempt_started], 'response': [provider_headers_received]}))
         self.model, self.thinking = model, thinking
+        self.reasoning_effort = reasoning_effort
         self._uses_completion_tokens = any(
-            name in model.lower() for name in ('gpt-4o', 'gpt-5', 'o1', 'o3', 'kimi', 'moonshot'))
+            name in model.lower() for name in ('gpt-4o', 'gpt-5', 'gpt-6', 'o1', 'o3', 'kimi', 'moonshot'))
 
     def _request_tools(self, tools):
         return tools
@@ -40,6 +45,8 @@ class OpenAIClient(LLMClient):
                 request['tool_choice'] = tool_choice
         if temperature is not None:
             request['temperature'] = temperature
+        if self.reasoning_effort is not None:
+            request['reasoning_effort'] = self.reasoning_effort
         if self.thinking:
             request['extra_body'] = {'thinking': {'type': self.thinking}}
         provider_transport(timeout_seconds=self.timeout_seconds, max_retries=self.max_retries)

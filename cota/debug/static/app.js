@@ -197,9 +197,13 @@ function boot() {
       if (messages && Array.isArray(value)) {
         for (const [index, message] of value.entries()) {
           if (!message || typeof message !== 'object') { details.append(element('pre', JSON.stringify(message))); continue; }
-          details.append(element('div', `${index + 1} · ${message.role || 'message'}`, 'message-role'));
-          details.append(element('pre', typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? message, null, 2)));
-          const extras = Object.fromEntries(Object.entries(message).filter(([key]) => !['content','role'].includes(key)));
+          const toolResult = message.type === 'function_call_output';
+          const content = toolResult ? message.output : message.content;
+          details.append(element('div', `${index + 1} · ${toolResult ? 'tool' : message.role || message.type || 'message'}`, 'message-role'));
+          details.append(element('pre', typeof content === 'string' ? content : JSON.stringify(content ?? message, null, 2)));
+          if (content === undefined) continue;
+          const bodyKey = toolResult ? 'output' : 'content';
+          const extras = Object.fromEntries(Object.entries(message).filter(([key]) => key !== 'role' && key !== bodyKey));
           if (Object.keys(extras).length) details.append(element('pre', JSON.stringify(extras, null, 2)));
         }
       } else details.append(element('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2)));
@@ -356,7 +360,8 @@ function boot() {
         body.append(button('返回请求列表', () => selectModelDebug()),
           button('刷新请求', () => selectModelDebug(requestId)),
           requestStatusNode);
-        if (data.request?.messages) body.append(section('请求消息 · ' + data.request.messages.length, data.request.messages, false, true));
+        const messages = data.request?.messages ?? data.request?.input;
+        if (Array.isArray(messages)) body.append(section('请求消息 · ' + messages.length, messages, false, true));
         if (data.response) body.append(section('模型回复', data.response));
         body.append(jsonView(data, false));
       } else {

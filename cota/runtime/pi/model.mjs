@@ -1,14 +1,18 @@
 /** Official Pi provider stream; Cota retains observations and durable acknowledgments. */
 import {stream as streamCompletions} from '@earendil-works/pi-ai/api/openai-completions';
+import {stream as streamResponses} from '@earendil-works/pi-ai/api/openai-responses';
 import {createAssistantMessageEventStream, isContextOverflow} from '@earendil-works/pi-ai';
 import {PublicTextGuard} from './output.mjs';
 import {waitForSignal} from './signals.mjs';
 
 export function nativeModel(model, provider) {
+  const responses = provider.api === 'openai-responses';
   return {...model, id: provider.model || model.id, name: provider.model || model.id,
+    api: responses ? 'openai-responses' : 'openai-completions',
     baseUrl: provider.baseUrl || 'https://api.openai.com/v1',
     input: provider.vision ? ['text', 'image'] : ['text'],
-    reasoning: provider.thinking === true || provider.thinking === 'enabled'};
+    reasoning: responses ? Boolean(provider.reasoningEffort && provider.reasoningEffort !== 'none')
+      : provider.thinking === true || provider.thinking === 'enabled'};
 }
 
 // Provider errors can quote arbitrary response bodies. Never include credentials,
@@ -55,8 +59,11 @@ export async function nativeStream({model, provider, context, purpose = 'dialogu
       controller.signal.throwIfAborted();
       const messages = context.messages;
       controller.signal.throwIfAborted();
-      const stream = streamCompletions(model, {messages, tools: context.tools}, {
+      const responses = model.api === 'openai-responses';
+      const streamModel = responses ? streamResponses : streamCompletions;
+      const stream = streamModel(model, {messages, tools: context.tools}, {
         ...streamOptions,
+        ...(responses && model.reasoning ? {reasoningEffort: provider.reasoningEffort} : {}),
         apiKey: provider.apiKey, signal: controller.signal, timeoutMs, maxRetries: provider.maxRetries ?? 0,
         maxTokens, ...(toolChoice ? {toolChoice} : {}),
         fetch: async (url, init) => {
@@ -78,11 +85,17 @@ export async function nativeStream({model, provider, context, purpose = 'dialogu
           }
         },
         onPayload: async payload => {
-          // Pi assembles all OpenAI parameters; this endpoint-specific extension
-          // carries Cota's existing explicit thinking preference.
-          if (provider.thinking !== undefined && provider.thinking !== null)
-            payload.thinking = typeof provider.thinking === 'object' ? provider.thinking :
-              {type: typeof provider.thinking === 'string' ? provider.thinking : provider.thinking ? 'enabled' : 'disabled'};
+          if (responses) {
+            // Replay provider reasoning with Cota's own transcript and store:false.
+            if (!payload.include?.includes('reasoning.encrypted_content'))
+              payload.include = [...(payload.include ?? []), 'reasoning.encrypted_content'];
+            if (provider.reasoningEffort === 'none') payload.reasoning = {effort: 'none'};
+          } else {
+            if (provider.reasoningEffort != null) payload.reasoning_effort = provider.reasoningEffort;
+            if (provider.thinking != null)
+              payload.thinking = typeof provider.thinking === 'object' ? provider.thinking :
+                {type: typeof provider.thinking === 'string' ? provider.thinking : provider.thinking ? 'enabled' : 'disabled'};
+          }
           if (debug) await bounded(rpc('model_observation', {request_id, kind: 'request', request: payload}));
         },
       });

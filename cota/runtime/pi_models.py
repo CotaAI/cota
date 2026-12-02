@@ -6,7 +6,7 @@ import logging
 import time
 from uuid import uuid4
 
-from cota.llm.metrics import request_metrics
+from cota.llm.metrics import request_messages, request_metrics
 from cota.events.utils.assistant import public_content
 
 logger = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ class PiModelObserver:
                               request_size=request_metrics(payload['request']))
             if diagnostic['purpose'] == 'dialogue':
                 request = payload['request']
-                head = next(iter(request.get('messages', [])), {})
+                head = next(request_messages(request), {})
                 values = {'model': request.get('model', diagnostic['model']),
                           'system': head.get('content', '') if head.get('role') in ('system', 'developer') else '',
                           'tools': request.get('tools', [])}
