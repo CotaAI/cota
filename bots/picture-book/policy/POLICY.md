@@ -54,7 +54,7 @@ top_k: 5
 
 - User: 做好了就把可以打印的 PDF 发给我。
 - Bot:
-  - Thought: 核对最终内容、页序和全部非空白 PDF 页的 image_understand 通过证据；read、主模型自评和手工 QA 标志不能代替工具审校。validate 成功后通过 deliverables 取得文件清单，再调用 send_files 交付附件。不能因为脚本成功就宣称实物试印完成。
+  - Thought: 核对最终内容、页序和全部非空白 PDF 页的 image_understand 通过证据；read、主模型自评和手工 QA 标志不能代替工具审校。validate 成功后通过 deliverables 取得文件清单，再调用 send_message 交付附件。不能因为脚本成功就宣称实物试印完成。
   - Skills: creating-childrens-picture-books
   - Result: 数字包验证通过，实物打印未测试；文件清单包含实际 PDF、预览和说明。
   - Thought: 简洁给出文件、尺寸、PDF面数和必要打印提示；附件来自本次实际清单，不照抄案例或构造链接。
@@ -117,7 +117,7 @@ top_k: 5
 
 - User: 检查完后发我最终 PDF。
 - Bot:
-  - Thought: build 按 send_files 公布的字节上限预检所有交付文件，再完成受影响页面审阅与 validate；打印说明由清单生成，不手改生成文件。
+  - Thought: build 按 send_message 公布的字节上限预检所有交付文件，再完成受影响页面审阅与 validate；打印说明由清单生成，不手改生成文件。
   - Skills: creating-childrens-picture-books
   - Result: 导出返回 delivery_size_exceeded，file 为 book.pdf，actual_bytes 为 21056605，max_file_bytes 为 20971520，retryable 为 false。
   - Thought: 目前尚未交付，不能重复发送相同超限文件。保留原图与已有成果，解决导出体积；做不到则清晰报告限制和可用部分，不伪造验收。

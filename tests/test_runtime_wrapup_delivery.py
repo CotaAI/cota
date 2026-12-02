@@ -5,9 +5,12 @@ import json
 import pytest
 
 from cota.dst import DST
-from cota.events import Event, UserUtterEvent, BotUtterEvent
+from cota.events import UserUtterEvent, BotUtterEvent
+from cota.events.utils.tool import result_content
+from cota.executor.environment import ExecutionEnvironment
 from cota.files import FileStorage
 from cota.runtime.pi_runtime import PiAgentRuntime
+from tests.test_pi_runtime import call
 
 
 @pytest.mark.asyncio
@@ -25,36 +28,49 @@ async def test_budget_summary_is_not_replaced_by_generic_limit_message(mock_agen
 
 
 @pytest.mark.asyncio
-async def test_actual_file_backend_limits_reach_node(mock_agent,tmp_path,monkeypatch):
+async def test_model_sees_actual_file_backend_limits_in_send_message_schema(mock_agent, tmp_path, monkeypatch):
     import cota.files as files
-    monkeypatch.setattr(files,'MAX_FILE_BYTES',123456)
-    mock_agent.files=FileStorage(tmp_path/'files')
-    dst=DST('limits',mock_agent);dst.append_event(UserUtterEvent('Send files'))
-    runtime=PiAgentRuntime(mock_agent,dst,'limits')
-    runtime._bridge.run=AsyncMock(return_value={'status':'completed'})
-    await runtime.run()
-    assert runtime._bridge.run.call_args.args[0]['fileLimits']=={'max_file_bytes':123456,'max_attachments':8}
+
+    monkeypatch.setattr(files, 'MAX_FILE_BYTES', 123456)
+    monkeypatch.setattr(files, 'MAX_ATTACHMENTS', 2)
+    mock_agent.files = FileStorage(tmp_path / 'files')
+    mock_agent.environment = ExecutionEnvironment('machine', str(tmp_path))
+    dst = DST('limits', mock_agent)
+    dst.append_event(UserUtterEvent('Send files'))
+    await PiAgentRuntime(mock_agent, dst, 'limits').run()
+
+    tools = mock_agent._llm_mock.generate_chat.await_args.kwargs['tools']
+    spec = next(tool['function'] for tool in tools if tool['function']['name'] == 'send_message')
+    assert '123456' in spec['description']
+    assert spec['parameters']['properties']['paths']['maxItems'] == 2
 
 
 @pytest.mark.asyncio
-async def test_send_files_preserves_actionable_size_error_details(mock_agent,tmp_path):
-    mock_agent.files=FileStorage(tmp_path/'files')
-    with (tmp_path/'book.pdf').open('wb') as stream:stream.truncate(20*1024*1024+85085)
-    dst=DST('delivery',mock_agent);dst.append_event(UserUtterEvent('Send PDF'))
-    dst.append_event(Event('run_started',{},run_id='r'))
-    args={'paths':['book.pdf']}
-    dst.append_event(Event('tool_started',{'tool':'send_files','tool_call_id':'send','arguments':args}))
-    runtime=PiAgentRuntime(mock_agent,dst,'delivery')
-    runtime._files_allowed=lambda:True
-    from cota.executor.environment import ExecutionEnvironment
-    runtime._environment=ExecutionEnvironment(type='machine',workspace=str(tmp_path))
-    response=await runtime._handle_request('send_files',{'toolCallId':'send','args':args})
-    assert response['isError'] is True
-    assert response['details']['reason']=='file_too_large'
-    assert response['details']['actual_bytes']==20*1024*1024+85085
-    text=json.loads(response['content'][0]['text'])
-    assert text['file']=='book.pdf' and text['max_file_bytes']==20*1024*1024
-    assert not any(e.type=='bot_utter' for e in dst.events)
+async def test_send_message_preserves_actionable_size_error_details(mock_agent, tmp_path):
+    mock_agent.files = FileStorage(tmp_path / 'files')
+    mock_agent.environment = ExecutionEnvironment('machine', str(tmp_path))
+    max_bytes = mock_agent.files.capabilities()['max_file_bytes']
+    actual_bytes = max_bytes + 85085
+    with (tmp_path / 'book.pdf').open('wb') as stream:
+        stream.truncate(actual_bytes)
+
+    dst = DST('delivery', mock_agent)
+    dst.append_event(UserUtterEvent('Send PDF'))
+    mock_agent._llm_mock.generate_chat.side_effect = [
+        {'tool_calls': [call('send_message', {'paths': ['book.pdf']}, 'send')]},
+        {'content': 'PDF 超过附件大小上限。'},
+    ]
+    await PiAgentRuntime(mock_agent, dst, 'delivery').run()
+
+    result = next(e for e in dst.events if e.type == 'tool_result' and e.payload['tool_call_id'] == 'send')
+    assert result.payload['status'] == 'error'
+    detail = json.loads(result_content(result.payload)[0]['text'])
+    assert detail['reason'] == 'file_too_large' and detail['file'] == 'book.pdf'
+    assert detail['actual_bytes'] == actual_bytes and detail['max_file_bytes'] == max_bytes
+    assert detail['retryable'] is False and detail['next']
+    assert result.payload['result']['details'] == {k: v for k, v in detail.items() if k != 'error'}
+    assert [e.text for e in dst.events if e.type == 'bot_utter'] == ['PDF 超过附件大小上限。']
+    assert not any(e.payload.get('attachments') for e in dst.events if e.type == 'bot_utter')
 
 
 @pytest.mark.asyncio

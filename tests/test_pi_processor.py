@@ -16,33 +16,28 @@ def message(text='hello', session='s'):
     return Message(text=text, session_id=session, sender_id='u', receiver='bot')
 
 
-async def test_direct_channel_tool_reads_original_metadata_without_model_arguments(mock_agent):
+async def test_registered_tool_uses_declared_arguments_and_reply_keeps_channel_metadata(mock_agent):
     from cota.application import Application
-    from cota.executor.tools import FunctionTool, current_tool_input
+    from cota.executor.tools import FunctionTool, create_tool_schema
     from tests.test_pi_runtime import call
 
-    seen = []
-    def inspect_trigger():
-        event = current_tool_input()
-        seen.append((event.metadata['channel'], event.metadata['channel_metadata']['thread_id']))
-        event.metadata['channel_metadata']['thread_id'] = 'modified'
-        return 'ok'
-
-    schema = {'type': 'object', 'properties': {}}
-    mock_agent.get_tool_registry().register(FunctionTool('inspect_trigger', 'Inspect the trigger', schema, inspect_trigger))
+    lookup = AsyncMock(return_value='ok')
+    schema = create_tool_schema({'item': {'type': 'string'}}, required=['item'])
+    mock_agent.get_tool_registry().register(FunctionTool('lookup', 'Look up an item', schema, lookup))
     mock_agent._llm_mock.generate_chat.side_effect = [
-        {'tool_calls': [call('inspect_trigger', {})]}, {'content': 'done'}]
+        {'tool_calls': [call('lookup', {'item': 'book'})]}, {'content': 'done'}]
     mock_agent.cleanup = AsyncMock()
     async with Application(mock_agent) as app:
-        incoming = InboundMessage('partner', 'alice', 'room', 'hello', metadata={'thread_id': 'original'})
+        route = {'thread_id': 'partner-thread-42'}
+        incoming = InboundMessage('partner', 'alice', 'room', 'hello', metadata=route)
         result = await (await app.submit_message(incoming)).wait()
         assert result['receipt']['status'] == 'completed'
-        assert seen == [('partner', 'original')]
+        lookup.assert_awaited_once_with(item='book')
         request = mock_agent._llm_mock.generate_chat.call_args_list[0].kwargs
-        spec = next(t['function'] for t in request['tools'] if t['function']['name'] == 'inspect_trigger')
-        assert spec['parameters']['properties'] == {}
+        assert route['thread_id'] not in str(request['messages'])
+        assert route['thread_id'] not in str(request['tools'])
         stored = await app.store.history('partner:room')
-        assert stored[-1]['payload']['metadata']['channel_metadata']['thread_id'] == 'original'
+        assert stored[-1]['payload']['metadata']['channel_metadata'] == route
 
 
 @pytest.mark.asyncio

@@ -290,8 +290,16 @@ class Store:
             k: endpoint_config.get(k, defaults.get(k)) for k in keys
             if k in endpoint_config or k in defaults})
 
-    def _write_data(self, dst):
+    def _write_data(self, dst, delivery_target):
         data = dst.commit_data()
+        # A send_message tool start may belong to an earlier checkpoint. Resolve
+        # its provenance from the same immutable history as this write set.
+        send_chat_ids = {}
+        if delivery_target is not None:
+            for event in data['events']:
+                if event['type'] == 'bot_utter' and (chat_id := dst.send_message_chat_id(event['event_id'])):
+                    send_chat_ids[event['event_id']] = chat_id
+        data['send_chat_ids'] = send_chat_ids
         boundary = any(e['type'] == 'run_finished' for e in data['events'])
         data['snapshot'] = (make_snapshot(dst) if data['events'] and (
             boundary or data['last_sequence'] - data['snapshot_sequence'] >= self.snapshot_interval) else None)
@@ -611,7 +619,7 @@ class MemoryStore(MemoryDeliveryStore, Store):
 
     async def save(self, dst, delivery_target=None):
         target = validate_target(delivery_target)
-        data = self._write_data(dst)
+        data = self._write_data(dst, target)
         metadata, snapshot, count = self._prepare_commit(data, self.sessions.get(dst.session_id),
                                                         self.run_records.get(dst.session_id, {}))
         if metadata is None:
@@ -619,7 +627,7 @@ class MemoryStore(MemoryDeliveryStore, Store):
             return
         new_events = deepcopy(data['events'][count:])
         new_runs = deepcopy(data['run_metadata'])
-        pending = delivery_rows(dst.session_id, new_events, target)
+        pending = delivery_rows(dst.session_id, new_events, target, data['send_chat_ids'])
         for ordinal, row in enumerate(pending, self._delivery_ordinal + 1):
             row['id'] = ordinal
         # Prepare all fallible data before the atomic in-memory commit; no await.
@@ -840,8 +848,8 @@ class SQLStore(SQLDeliveryStore, Store):
                 raise
 
     async def save(self, dst, delivery_target=None):
-        data = self._write_data(dst)
         target = validate_target(delivery_target)
+        data = self._write_data(dst, target)
         revision = await self._io(self._save, data, target)
         self._mark_saved(dst, data, revision)
 
@@ -959,7 +967,7 @@ class SQLStore(SQLDeliveryStore, Store):
                     for e in data['events'][count:]]
             if rows:
                 conn.execute(events.insert(), rows)
-            pending = delivery_rows(sid, data['events'][count:], delivery_target)
+            pending = delivery_rows(sid, data['events'][count:], delivery_target, data['send_chat_ids'])
             if pending:
                 conn.execute(self.SQLDelivery.__table__.insert(), pending)
             new_runs = [{'session_id': sid, 'run_id': run,

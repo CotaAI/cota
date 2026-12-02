@@ -48,7 +48,7 @@ def test_picture_book_is_portable_and_has_policy_eval():
     config = yaml.safe_load((BOT / 'agent.yml').read_text())
     validate_bot_config(config)
     assert 'deploy' not in config
-    assert 'send_files' in config['tools']['allow']
+    assert 'send_message' in config['tools']['allow']
     assert not (BOT / 'serve.py').exists()
     assert config['dialogue']['run_timeout_seconds'] >= 1800
     skill = BOT / 'skills/creating-childrens-picture-books'
@@ -615,7 +615,7 @@ async def test_pi_calls_image_and_vision_services_builds_pdf_and_publishes(book_
         {'tool_calls': [call('bash', {'command': script + 'review --tool-call-id vision --asset page-01 --prompt prompt.txt --image art.png --output review.json', 'timeout': 300}, 'record-vision')]},
         {'tool_calls': [call('bash', {'command': script + 'build', 'timeout': 300}, 'pdf')]},
         {'tool_calls': [call('bash', {'command': script + 'deliverables --draft'}, 'deliverables')]},
-        {'tool_calls': [call('send_files', {'paths': ['books/example/book.pdf', 'books/example/previews/overview.jpg', 'books/example/打印说明.md'], 'text': '审阅稿，尚未完成内容、视觉与语言验收。'}, 'deliver')]},
+        {'tool_calls': [call('send_message', {'paths': ['books/example/book.pdf', 'books/example/previews/overview.jpg', 'books/example/打印说明.md'], 'text': '审阅稿，尚未完成内容、视觉与语言验收。'}, 'deliver')]},
         {'content': ''},
     ]
     agent = None
@@ -632,7 +632,7 @@ async def test_pi_calls_image_and_vision_services_builds_pdf_and_publishes(book_
         assert not (project / 'must-not-generate.png').exists()
         for request in main_requests:
             assert 'image_url' not in json.dumps(request['messages'])
-            assert {'read', 'write', 'edit', 'bash', 'send_files', 'image_understand'} <= {
+            assert {'read', 'write', 'edit', 'bash', 'send_message', 'image_understand'} <= {
                 tool['function']['name'] for tool in request.get('tools', [])}
         assert json.loads((project / 'review.json').read_text())['source']['tool_call_id'] == 'vision'
         assert (project / 'book.pdf').read_bytes().startswith(b'%PDF-')

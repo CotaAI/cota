@@ -38,7 +38,7 @@ def resolve_runtime(node=None, *, base_dir=None):
             if manifest['format'] != 1 or manifest['platform'] != host_platform():
                 raise ValueError('runtime format/platform mismatch')
             for name in ('node', 'worker.mjs', 'engine.mjs', 'skills.mjs', 'tools.mjs',
-                         'web-fetch.mjs', 'image-generate.mjs', 'image-understand.mjs', 'files.mjs',
+                         'web-fetch.mjs', 'image-generate.mjs', 'image-understand.mjs',
                          'context.mjs', 'image-context.mjs', 'model.mjs', 'output.mjs', 'knowledge.mjs',
                          'subagent.mjs', 'signals.mjs'):
                 if not (vendor / name).is_file():

@@ -14,6 +14,27 @@ from cota.inputs import input_event_id, is_scheduled_session
 from .events import OutboundMessage
 
 
+async def check_attachment_support(channel, store, message, *, event=None):
+    if not message.attachments or getattr(channel, 'supports_attachments', False):
+        return
+    # send_message checked the adapter's capabilities for the original input.
+    # A retry must consume that fact, even if the adapter has no static flag.
+    if store is not None and message.event_id and message.session_id:
+        if event is None:
+            event = await store.event_by_id(message.session_id, message.event_id)
+        if event is not None and event['type'] == 'bot_utter':
+            payload = event['payload']
+            tool_id = payload.get('tool_event_id')
+            if (tool_id and (payload.get('metadata') or {}).get('source') == 'tool'
+                    and payload.get('attachments') == message.attachments):
+                tool = await store.event_by_id(message.session_id, tool_id)
+                if (tool and tool['type'] == 'tool_started' and tool['run_id'] == event['run_id']
+                        and tool['payload']['tool'] == 'send_message'):
+                    return
+    from cota.files import UnsupportedAttachments
+    raise UnsupportedAttachments('Channel does not support attachments')
+
+
 class DeliveryDispatcher:
     def __init__(self, store, channels, *, concurrency=8, poll_interval=.25,
                  send_timeout=10, max_attempts=8, retry_delay=1,
@@ -121,6 +142,11 @@ class DeliveryDispatcher:
                 route = ((source or {}).get('payload', {}).get('metadata', {}).get('schedule', {}).get('route') or {})
                 if any(route.get(k) != row[k] for k in ('channel', 'scope', 'chat_id')):
                     raise ValueError('Scheduled reply has no matching recorded route')
+                if 'send_target' in metadata:
+                    # A scheduled notification always uses its frozen route,
+                    # including the thread, even for a tool-generated reply.
+                    metadata.pop('send_target')
+                    metadata.pop('channel_metadata', None)
                 if 'thread_id' in route:
                     metadata['thread_id'] = route['thread_id']
             message = OutboundMessage(
@@ -128,9 +154,7 @@ class DeliveryDispatcher:
                 metadata=metadata,
                 attachments=event['payload'].get('attachments', []),
                 event_id=eid, sequence=event['sequence'], session_id=sid)
-            if message.attachments and not getattr(channel, 'supports_attachments', False):
-                from cota.files import UnsupportedAttachments
-                raise UnsupportedAttachments('Channel does not support attachments')
+            await check_attachment_support(channel, self.store, message, event=event)
             await asyncio.wait_for(channel.send(message), self.send_timeout)
         except Exception as error:
             error_type = type(error).__name__

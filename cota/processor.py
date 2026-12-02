@@ -67,11 +67,13 @@ class Processor:
         store: Store,
         message_bus: Optional[MessageBus] = None,
         sanitize_errors: bool = False,
+        *, channel_lookup=None,
     ):
         self.agent = agent
         self.store = store
         self.dst = None
         self.message_bus = message_bus
+        self.channel_lookup = channel_lookup
         self.sanitize_errors = sanitize_errors
         self._channel_callback: Optional[Callable] = None
         self._input_callback: Optional[Callable] = None
@@ -195,32 +197,7 @@ class Processor:
             inbound.session_key, sanitize_errors=self.sanitize_errors or inbound.channel == "web")
         runtime.input_event_id = input_event_id(inbound.message_id)
 
-        # Always set a valid channel callback.
-        # On the MessageBus path nobody calls set_channel_callback() externally,
-        # so we build a callback here that publishes real-time replies to the bus.
-        # On the legacy path the externally-set callback is used as-is.
-        if self._delivery_target is not None:
-            # The persistent dispatcher reads committed replies directly. Do not
-            # also publish them through the volatile bus and send them twice.
-            runtime.set_channel_callback(None)
-        elif self._channel_callback:
-            runtime.set_channel_callback(self._channel_callback)
-        elif self.message_bus:
-            async def _bus_reply_cb(msg):
-                text = msg.get("text", "") if isinstance(msg, dict) else str(msg)
-                outbound = OutboundMessage(
-                    channel=inbound.channel,
-                    chat_id=inbound.chat_id,
-                    content=text,
-                    metadata={**msg.get("metadata", {}),
-                              **({"request_id": msg["request_id"]} if msg.get("request_id") else {})} if isinstance(msg, dict) else {},
-                    event_id=msg.get("event_id") if isinstance(msg, dict) else None,
-                    sequence=msg.get("sequence") if isinstance(msg, dict) else None,
-                    session_id=inbound.session_key,
-                    attachments=msg.get('attachments', []) if isinstance(msg, dict) else [],
-                )
-                await self.message_bus.publish_outbound(outbound)
-            runtime.set_channel_callback(_bus_reply_cb)
+        self._bind_inbound_reply(runtime, inbound)
 
         logger.info(f"Starting PiAgentRuntime for {inbound.session_key}...")
         await self._run_runtime(runtime, trigger_id=runtime.input_event_id)
@@ -243,21 +220,32 @@ class Processor:
         # No group mode/reason is set: personal context and plain text stay direct.
         runtime.group_trigger = {'context_through': cutoff, 'context_input_id': context_id,
                                  'input_event_id': input_event_id(inbound.message_id)}
-        if self._delivery_target is None:
-            if self._channel_callback:
-                runtime.set_channel_callback(self._channel_callback)
-            elif self.message_bus:
-                async def reply(message):
-                    await self.message_bus.publish_outbound(OutboundMessage(
-                        channel=inbound.channel, chat_id=inbound.chat_id, content=message['text'],
-                        event_id=message['event_id'], sequence=message['sequence'],
-                        session_id=inbound.session_key, attachments=message.get('attachments', []),
-                        metadata={**message.get('metadata', {}),
-                                  **({'request_id': message['request_id']} if message.get('request_id') else {})}))
-                runtime.set_channel_callback(reply)
+        self._bind_inbound_reply(runtime, inbound)
         await self._run_runtime(runtime, trigger_id=runtime.group_trigger['input_event_id'])
         await self.save_tracker(self.dst)
         return self.dst.execution.get('status', 'recorded')
+
+    def _bind_inbound_reply(self, runtime, inbound):
+        if self._delivery_target is not None:
+            # The dispatcher owns committed replies for this transport.
+            runtime.set_channel_callback(None)
+        elif self._channel_callback:
+            runtime.set_channel_callback(self._channel_callback)
+        elif self.message_bus:
+            async def reply(message):
+                if not isinstance(message, dict):
+                    message = {'text': str(message)}
+                event_id = message.get('event_id')
+                chat_id = self.dst.send_message_chat_id(event_id) or inbound.chat_id
+                metadata = dict(message.get('metadata', {}))
+                if message.get('request_id'):
+                    metadata['request_id'] = message['request_id']
+                await self.message_bus.publish_outbound(OutboundMessage(
+                    channel=inbound.channel, chat_id=chat_id, content=message.get('text', ''),
+                    event_id=event_id, sequence=message.get('sequence'),
+                    session_id=inbound.session_key, attachments=message.get('attachments', []),
+                    metadata=metadata))
+            runtime.set_channel_callback(reply)
 
     async def _get_input_tracker(self, session_id):
         tracker = await self.get_tracker(session_id)
@@ -278,18 +266,7 @@ class Processor:
         runtime.group_trigger = {'mode': 'group', 'reason': reason, 'context_through': cutoff,
                                  'input_event_id': input_event_id(inbound.message_id),
                                  'context_input_id': context_input_id}
-        if self._delivery_target is None:
-            if self._channel_callback:
-                runtime.set_channel_callback(self._channel_callback)
-            elif self.message_bus:
-                async def reply(message):
-                    await self.message_bus.publish_outbound(OutboundMessage(
-                        channel=inbound.channel, chat_id=inbound.chat_id, content=message['text'],
-                        event_id=message['event_id'], sequence=message['sequence'],
-                        session_id=inbound.session_key, attachments=message.get('attachments', []),
-                        metadata={**message.get('metadata', {}),
-                                  **({'request_id': message['request_id']} if message.get('request_id') else {})}))
-                runtime.set_channel_callback(reply)
+        self._bind_inbound_reply(runtime, inbound)
         from cota.store import ExecutionSuperseded
         try:
             await self._run_runtime(runtime, trigger_id=runtime.group_trigger['input_event_id'])
@@ -328,6 +305,7 @@ class Processor:
             max_iterations=dialogue.get("max_iterations", 30),
             checkpoint=self.save_tracker,
             store=self.store,
+            channel_lookup=self.channel_lookup,
             sanitize_errors=self.sanitize_errors if sanitize_errors is None else sanitize_errors,
         )
 
@@ -352,13 +330,15 @@ class Processor:
         runtime = await self._create_runtime(session_id)
 
         if channel:
+            runtime.channel_lookup = lambda _name: channel
             if getattr(channel, 'supports_streaming', False):
                 async def stream_cb(frame):
                     if frame.get('session_id') == session_id:
                         await channel.send_stream(session_id, frame)
                 runtime.set_stream_callback(stream_cb)
             async def channel_cb(msg):
-                await channel.send_response(session_id, msg)
+                event_id = msg.get('event_id') if isinstance(msg, dict) else None
+                await channel.send_response(self.dst.send_message_chat_id(event_id) or session_id, msg)
             runtime.set_channel_callback(channel_cb)
         elif self._channel_callback:
             runtime.set_channel_callback(self._channel_callback)

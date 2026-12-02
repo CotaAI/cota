@@ -95,7 +95,7 @@ async def test_delegation_live_trace_policy_and_repeat_isolation(tmp_path, backe
             assert '专业规则' not in str(messages)
             return sse(reply('主 Bot 最终回复') if len(outputs) >= len([m for m in messages if m['role'] == 'user'])
                        else call('verify_video_experiment', {'task': '核验 BR 实验'}))
-        assert 'verify_video_experiment' not in tools and 'send_files' not in tools
+        assert 'verify_video_experiment' not in tools and 'send_message' not in tools
         assert '父对话私有信息' not in str(messages)
         if not outputs:
             assert 'policy_guidance' in tools and 'read' in tools

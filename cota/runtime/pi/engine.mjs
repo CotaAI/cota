@@ -7,7 +7,6 @@ import { createWebFetchTool } from './web-fetch.mjs';
 import { createImageGenerateTool } from './image-generate.mjs';
 import { createImageUnderstandTool } from './image-understand.mjs';
 import { createNativeTools } from './tools.mjs';
-import { createSendFilesTool } from './files.mjs';
 import { createKnowledgeTool } from './knowledge.mjs';
 import {resolveContextModel, compactionSettings, estimateRequest, compactContext, exceedsImageBudget} from './context.mjs';
 import {shouldCompact, convertToLlm} from '@earendil-works/pi-coding-agent';
@@ -104,11 +103,6 @@ export async function runAgent(options, rpc, signal, notify = async () => {}) {
   const webFetch = createWebFetchTool();
   const imageGen = options.imageGenerate ? createImageGenerateTool(options.imageGenerate) : null;
   const imageUnd = options.imageUnderstanding ? createImageUnderstandTool(options.imageUnderstanding) : null;
-  const files = createSendFilesTool(async (toolCallId, args) => {
-    const result = await request('send_files', {toolCallId, args});
-    await request('tool_result', {toolCallId, name: 'send_files', args, result});
-    return result;
-  }, options.fileLimits);
   const knowledge = options.knowledge ? createKnowledgeTool({
     model, source: options.knowledge, signal,
     dispatch: (toolCallId, name, args, {timeoutMs}) => request('subagent_tool', {toolCallId, name, args, timeoutMs}),
@@ -133,8 +127,8 @@ export async function runAgent(options, rpc, signal, notify = async () => {}) {
     return result;
   }});
   const extensions = [webFetch, imageGen, imageUnd, knowledge].filter(Boolean);
-  const localTools = [...native.tools, ...extensions.map(wrapExtension), files];
-  const extensionTools = [...extensions, files].map(tool => ({type: 'function', function: {
+  const localTools = [...native.tools, ...extensions.map(wrapExtension)];
+  const extensionTools = extensions.map(tool => ({type: 'function', function: {
     name: tool.name, description: tool.description, parameters: tool.parameters,
   }}));
   const toolsFor = definitions => definitions.map(({function: fn}) => localTools.find(tool => tool.name === fn.name) ?? ({

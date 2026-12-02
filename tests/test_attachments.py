@@ -63,8 +63,14 @@ def test_utterances_and_input_identity_include_attachments(tmp_path):
 async def test_web_upload_attachment_only_send_replay_and_private_download(tmp_path):
     import json
     import websockets
-    from tests.test_web_app_integration import running_app, guest_conversation, auth, resume, receive_until
+    from tests.test_web_app_integration import running_app, guest_conversation, auth, resume, receive_until, tool_call
     async def respond(**kwargs):
+        if not any(m['role'] == 'tool' for m in kwargs['messages']):
+            schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
+            fields = schema['parameters']['properties']
+            assert set(fields) == {'paths', 'file_ids', 'text'}
+            assert fields['file_ids']['items']['enum'] == [file['id']]
+            return {'tool_calls': [tool_call('send_message', {'file_ids': [file['id']]}, 'return-file')]}
         return {'content': '已收到文件。'}
     async with running_app(tmp_path, respond) as server:
         alice, sid = await guest_conversation(server)
@@ -84,11 +90,14 @@ async def test_web_upload_attachment_only_send_replay_and_private_download(tmp_p
         async with websockets.connect(server.ws_url) as socket:
             await resume(socket, alice, sid)
             await socket.send(json.dumps({'type': 'send', 'message_id': 'file-only', 'text': '', 'attachments': [file['id']]}))
-            frames = await receive_until(socket, lambda fs: any(f.get('status') == 'completed' for f in fs))
+            frames = await receive_until(socket, lambda fs: any(f.get('status') in ('completed', 'failed') for f in fs))
+            assert frames[-1]['status'] == 'completed', frames
             assert next(f for f in frames if f.get('role') == 'user')['attachments'] == [file]
+            assert next(f for f in frames if f.get('role') == 'bot' and f.get('attachments'))['attachments'] == [file]
         async with websockets.connect(server.ws_url) as socket:
             frames = await resume(socket, alice, sid)
             assert next(f for f in frames if f.get('role') == 'user')['attachments'] == [file]
+            assert next(f for f in frames if f.get('role') == 'bot' and f.get('attachments'))['attachments'] == [file]
         async with server.http.post(server.url + f'/api/conversations/{other}/messages', headers=auth(bob),
                                     json={'text': '', 'attachments': [file['id']]}) as reply:
             assert reply.status == 404
@@ -98,7 +107,7 @@ async def test_web_upload_attachment_only_send_replay_and_private_download(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_pi_send_files_commits_utterance_and_does_not_export_outside_workspace(mock_agent, tmp_path):
+async def test_pi_send_message_commits_utterance_and_does_not_export_outside_workspace(mock_agent, tmp_path):
     from cota.executor.environment import ExecutionEnvironment
     from cota.executor.tools import ToolPolicy
     from cota.events import UserUtterEvent
@@ -114,9 +123,9 @@ async def test_pi_send_files_commits_utterance_and_does_not_export_outside_works
     mock_agent.environment = ExecutionEnvironment('machine', str(workspace))
     mock_agent.get_tool_registry().set_policy(ToolPolicy(allow=['send_files']))
     mock_agent._llm_mock.generate_chat.side_effect = [
-        {'tool_calls': [call('send_files', {'paths': ['book.pdf'], 'text': '绘本'}, 'send')]},
+        {'tool_calls': [call('send_message', {'paths': ['book.pdf'], 'text': '绘本'}, 'send')]},
         {'content': ''},
-        {'tool_calls': [call('send_files', {'paths': ['../private.key']}, 'escape')]},
+        {'tool_calls': [call('send_message', {'paths': ['../private.key']}, 'escape')]},
         {'content': '该文件不在工作区内。'},
     ]
     store = MemoryStore()
@@ -269,23 +278,47 @@ def test_annotation_export_preserves_attachment_only_turns(tmp_path):
     assert len(steps) == 2 and 'reference.png' in steps[0]['user']
 
 
-def test_send_files_is_hidden_when_target_channel_cannot_deliver(mock_agent, tmp_path):
+@pytest.mark.asyncio
+async def test_legacy_text_adapter_only_offers_plain_replies(mock_agent, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cota.executor.environment import ExecutionEnvironment
+    from cota.message import Message
+
+    mock_agent.environment = ExecutionEnvironment('machine', str(tmp_path))
+    mock_agent.files = files_class()(tmp_path / 'files')
+    channel = SimpleNamespace(send_response=AsyncMock())
+    await mock_agent.create_processor().handle_message(Message(text='hi', receiver='bot'), channel)
+    tools = mock_agent._llm_mock.generate_chat.call_args.kwargs['tools']
+    assert all(t['function']['name'] != 'send_message' for t in tools)
+    channel.send_response.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retry_uses_original_channel_to_describe_send(mock_agent, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cota.channels import SendCapabilities
     from cota.executor.environment import ExecutionEnvironment
     from cota.dst import DST
-    from cota.events import Event, UserUtterEvent
+    from cota.events import UserUtterEvent
     from cota.runtime.pi_runtime import PiAgentRuntime
+
     mock_agent.files = files_class()(tmp_path / 'files')
-    mock_agent.deploy = 'personal'
     mock_agent.environment = ExecutionEnvironment('machine', str(tmp_path))
-    mock_agent._attachment_channels = {'feishu':False}
+    describe = Mock(return_value=SendCapabilities())
+    lookup = Mock(return_value=SimpleNamespace(describe_send=describe))
     dst = DST('s', mock_agent)
-    trigger = UserUtterEvent('发文件', metadata={'channel':'feishu'})
+    trigger = UserUtterEvent('发文件', metadata={'channel': 'feishu'})
     dst.append_event(trigger)
-    runtime = PiAgentRuntime(mock_agent, dst, 's')
-    assert not runtime._files_allowed()
-    dst.append_event(UserUtterEvent('newer', metadata={'channel':'web'}))
-    dst.append_event(Event('run_started', {'input_event_id': trigger.event_id}, run_id='retry'))
-    assert not runtime._files_allowed()
+    dst.append_event(UserUtterEvent('newer', metadata={'channel': 'web'}))
+    runtime = PiAgentRuntime(mock_agent, dst, 's', channel_lookup=lookup)
+    runtime.input_event_id = trigger.event_id
+    await runtime.run()
+    lookup.assert_called_once_with('feishu')
+    assert [c.args[0].event_id for c in describe.call_args_list] == [trigger.event_id]
+    tools = mock_agent._llm_mock.generate_chat.call_args.kwargs['tools']
+    assert all(t['function']['name'] != 'send_message' for t in tools)
 
 
 @pytest.mark.asyncio

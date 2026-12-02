@@ -31,13 +31,13 @@ class FileExportError(ValueError):
                         **details}
 
 
-def _export_size(name, size):
+def _export_size(name, size, limit):
     if size == 0:
         raise FileExportError('file_empty', f'File {name} is empty', file=name, actual_bytes=0)
-    if size > MAX_FILE_BYTES:
+    if size > limit:
         raise FileExportError('file_too_large',
-            f'File {name} is {size} bytes; maximum per file is {MAX_FILE_BYTES} bytes',
-            file=name, actual_bytes=size,
+            f'File {name} is {size} bytes; maximum per file is {limit} bytes',
+            file=name, actual_bytes=size, max_file_bytes=limit,
             next='Export or compress this artifact within max_file_bytes, then revalidate before sending')
 
 
@@ -192,11 +192,12 @@ class FileStorage:
             staged.unlink(missing_ok=True)
         return target
 
-    def import_paths(self, session_id, user_id, workspace, paths):
+    def import_paths(self, session_id, user_id, workspace, paths, *, accepts_mime=None, max_file_bytes=None):
         if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_ATTACHMENTS:
             raise FileExportError('attachment_count_invalid',
                 f'Provide one to {MAX_ATTACHMENTS} workspace file paths',
                 max_attachments=MAX_ATTACHMENTS, actual_count=len(paths) if isinstance(paths, list) else None)
+        limit = MAX_FILE_BYTES if max_file_bytes is None else min(MAX_FILE_BYTES, max_file_bytes)
         root = Path(workspace).resolve()
         prepared = []
         for value in paths:
@@ -216,20 +217,23 @@ class FileStorage:
                 info = path.stat()
                 if not stat.S_ISREG(info.st_mode):
                     raise FileExportError('not_regular_file', f'File {name} is not a regular file', file=name)
-                _export_size(name, info.st_size)
+                _export_size(name, info.st_size, limit)
                 flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
                 with os.fdopen(os.open(path, flags), 'rb') as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                         raise FileExportError('not_regular_file', f'File {name} is not a regular file', file=name)
-                    data = stream.read(MAX_FILE_BYTES + 1)
-                    _export_size(name, max(len(data), os.fstat(stream.fileno()).st_size))
-                _export_size(name, len(data))
+                    data = stream.read(limit + 1)
+                    _export_size(name, max(len(data), os.fstat(stream.fileno()).st_size), limit)
+                _export_size(name, len(data), limit)
             except FileNotFoundError:
                 raise FileExportError('file_missing', f'File {name} does not exist', file=name,
                                       next='Check the artifact path and create the file before sending') from None
             except OSError:
                 raise FileExportError('file_unavailable', f'File {name} could not be read', file=name,
                                       next='Inspect the file and its permissions before sending') from None
+            if accepts_mime is not None and not accepts_mime(_mime(export_name, data)):
+                raise FileExportError('file_type_unsupported', f'This channel cannot send {export_name}',
+                                      file=name, next='Choose a file type supported by this channel')
             prepared.append((export_name, data))
         imported = []
         try:

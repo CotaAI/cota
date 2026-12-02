@@ -252,7 +252,7 @@ missing outputs are repaired without charging a visual revision; affected PDF QA
 Local layout edits have no paid-image revision cap. Check changed_pages,
 pending_pages and status.rendering; changed pixels require current review evidence.
 Print images use <=240dpi JPEG derivatives; original art and vector text remain intact.
-Use --max-file-bytes with the receiving send_files limit. All delivery files are
+Use --max-file-bytes with the receiving send_message limit. All delivery files are
 preflighted before replacing the prior package. Printing instructions/sheet count
 are generated from book.json; edit the manifest, not generated output files.
 Never set QA merely to make validate pass.''')
@@ -262,12 +262,12 @@ Never set QA merely to make validate pass.''')
         description='Reject stale source/PDF/deliverable hashes before checking the generic Skill contract. '
                     'Validation checks structure and declared evidence, not actual visual quality.')
     deliverables = commands.add_parser('deliverables', help='List verified file paths for normal conversation attachment delivery',
-        description='Validate the current digital package, then return absolute paths for send_files. '
+        description='Validate the current digital package, then return absolute paths for send_message. '
                     'Only use --draft for an explicitly unapproved review copy. Caption drafts honestly; '
-                    'successful send_files means committed, not confirmed receipt. Never attach credentials or databases.')
+                    'send_message confirms submission for delivery. Never attach credentials or databases.')
     deliverables.add_argument('--draft', action='store_true', help='List files for an explicitly unapproved review copy')
     deliverables.add_argument('--max-file-bytes', type=int, default=20 * 1024 * 1024,
-                              help='Per-file limit advertised by send_files; draft files are checked too')
+                              help='Per-file limit advertised by send_message; draft files are checked too')
     for command_parser in commands.choices.values():
         command_parser.add_argument('--full', action='store_true', help='Show full saved fields instead of compact command JSON')
     args = parser.parse_args(argv)
@@ -328,7 +328,7 @@ Never set QA merely to make validate pass.''')
             if any(not path.is_file() for path in paths):
                 raise ValueError('Build the complete digital package before listing deliverables')
             result = {'status': 'draft' if args.draft else 'validated-digital-package',
-                      'delivery': delivery, 'paths': [str(path) for path in paths], 'next': 'Use send_files to attach these files to the current conversation'}
+                      'delivery': delivery, 'paths': [str(path) for path in paths], 'next': 'Pass paths to send_message to attach these files to the current conversation'}
     if not args.full:
         result = compact_result(args.command, result, project, args)
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))

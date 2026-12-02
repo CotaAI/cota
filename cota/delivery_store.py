@@ -25,11 +25,12 @@ def validate_target(target):
     return result
 
 
-def delivery_rows(session_id, events, target):
+def delivery_rows(session_id, events, target, send_chat_ids):
     if target is None:
         return []
-    return [dict(session_id=session_id, event_id=e['event_id'], sequence=e['sequence'],
-                 **target, status='pending', attempts=0, next_attempt_at=0, error_type=None)
+    return [{**target, 'session_id': session_id, 'event_id': e['event_id'], 'sequence': e['sequence'],
+             'chat_id': send_chat_ids.get(e['event_id'], target['chat_id']),
+             'status': 'pending', 'attempts': 0, 'next_attempt_at': 0, 'error_type': None}
             for e in events if e['type'] == 'bot_utter'
             and not (is_scheduled_session(session_id) and e['payload'].get('llm_event_id')
                      and not e['payload'].get('attachments'))]

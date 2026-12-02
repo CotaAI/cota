@@ -306,17 +306,12 @@ async def test_unfinished_group_run_after_restart_is_interrupted_not_recorded(mo
 
 
 @pytest.mark.parametrize('older_route', [{'thread_id': 'older', 'parent_chat': 'main-room'}, {}])
-async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, older_route):
-    from cota.executor.tools import FunctionTool, current_tool_input
+async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, tmp_path, older_route):
+    from cota.files import FileStorage
     from tests.test_pi_runtime import call
 
-    seen = []
-    def inspect_trigger():
-        event = current_tool_input()
-        seen.append((event.text, event.metadata))
-        return 'ok'
-    mock_agent.get_tool_registry().register(FunctionTool(
-        'inspect_trigger', 'Inspect the triggering message', {'type': 'object', 'properties': {}}, inspect_trigger))
+    mock_agent.files = FileStorage(tmp_path / 'files')
+    original_file = mock_agent.files.put('g', 'a', 'older.txt', b'original')
     entered, release = asyncio.Event(), asyncio.Event()
     async def model(**kwargs):
         entered.set()
@@ -326,7 +321,7 @@ async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, ol
     mock_agent.cleanup = AsyncMock()
     mock_agent._llm_mock.generate_chat.side_effect = model
     older = InboundMessage('application', 'a', 'g', 'older question', session_key_override='g',
-                           message_id='a', mentioned=True, metadata=older_route)
+                           message_id='a', mentioned=True, metadata=older_route, attachments=[original_file])
     newer = InboundMessage('application', 'b', 'g', 'newer question', session_key_override='g',
                            message_id='b', mentioned=True, metadata={'thread_id': 'newer'})
     async with Application(mock_agent, max_pending=1) as app:
@@ -340,25 +335,27 @@ async def test_retry_recorded_mention_after_a_newer_completed_run(mock_agent, ol
         await first.wait()
         await (await app.submit_message(newer)).wait()
         mock_agent._llm_mock.generate_chat.side_effect = [
-            {'tool_calls': [call('inspect_trigger', {})]}, {'content': 'done'}]
+            {'tool_calls': [call('send_message', {'file_ids': [original_file['id']]})]}, {'content': ''}]
         on_reply = AsyncMock()
         retried = await app.submit_message(replace(older, metadata={'thread_id': 'redelivery'}), on_reply=on_reply)
         result = await retried.wait()
         assert result['receipt']['status'] == 'completed'
         assert mock_agent._llm_mock.generate_chat.await_count == 4
-        assert len(seen) == 1
-        text, metadata = seen[0]
-        assert (text, metadata['message_id'], metadata['sender_id'], metadata['chat_id']) == ('older question', 'a', 'a', 'g')
+        trigger = await app.store.event_by_id('g', result['receipt']['input_event_id'])
+        metadata = trigger['payload']['metadata']
+        assert (trigger['payload']['text'], metadata['message_id'], metadata['sender_id'], metadata['chat_id']) == (
+            'older question', 'a', 'a', 'g')
         assert metadata.get('channel_metadata', {}) == older_route
         request = mock_agent._llm_mock.generate_chat.call_args_list[-2].kwargs
         assert 'main-room' not in str(request['messages'])
-        users = [m for m in request['messages']
-                 if m['role'] == 'user' and isinstance(m['content'], str)]
-        assert 'older question' in users[-1]['content']
+        speakers = [str(m['content']) for m in request['messages']
+                    if m['role'] == 'user' and '"speaker"' in str(m['content'])]
+        assert 'older question' in speakers[-1] and original_file['id'] in speakers[-1]
         on_reply.assert_awaited_once()
         reply = on_reply.await_args.args[0]
         stored = await app.store.event_by_id('g', reply['event_id'])
         assert stored['run_id'] == result['receipt']['run_id']
+        assert stored['payload']['attachments'] == [original_file]
         assert stored['payload']['metadata'] == reply['metadata']
         assert reply['metadata'].get('channel_metadata') == (older_route or None)
 

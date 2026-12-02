@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, List
 from loguru import logger
 
 from .base import BaseChannel
+from .delivery import DeliveryDispatcher, check_attachment_support
 from .queue import MessageBus
 from .context import ChannelContext
 from .registry import ChannelRegistry, validate_channels
@@ -38,6 +39,7 @@ class ChannelManager:
         """
         self.config = config
         self.bus = bus
+        self.store = store
         self.channels: Dict[str, BaseChannel] = {}
         self._dispatch_task: Optional[asyncio.Task] = None
         self._start_tasks = {}
@@ -60,7 +62,6 @@ class ChannelManager:
         self._init_channels()
         self.delivery = None
         if store is not None:
-            from .delivery import DeliveryDispatcher
             self.delivery = DeliveryDispatcher(store, self.channels,
                 concurrency=limits.get('delivery_concurrency', 8),
                 max_attempts=limits.get('delivery_max_attempts', 8),
@@ -188,9 +189,7 @@ class ChannelManager:
             while queue:
                 message = queue.popleft()
                 try:
-                    if message.attachments and not channel.supports_attachments:
-                        from cota.files import UnsupportedAttachments
-                        raise UnsupportedAttachments('Channel does not support attachments')
+                    await check_attachment_support(channel, self.store, message)
                     await asyncio.wait_for(channel.send(message), self._send_timeout)
                 except Exception as error:
                     logger.error(f"Error sending to {key}: {error}")

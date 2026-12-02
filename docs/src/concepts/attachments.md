@@ -60,7 +60,7 @@ const {blob, name} = await client.download(uploaded);
 
 支持绝对路径、`~` 和相对启动 Shell 目录的路径；含空格的路径须加引号或用反斜杠转义，也可在 `/file ` 后拖入文件路径。路径只解析，不执行 Shell 命令或展开环境变量。文件必须存在且是普通文件；空文件、目录、符号链接和超限文件会被拒绝。
 
-这是本地用户显式选择文件，所以允许选择 Bot 工作区外的文件；模型的 `send_files` 工作区限制不受影响。添加时复制到当前会话存储，原文件后续修改不会改变附件。发送时与 Web 一样进入 user_utter、DST、历史和 Debug；无需新增工具或 Event。`/clear` 只取消待发送引用，不删除文件副本，副本沿用部署方的保留策略。
+本地用户可显式选择 Bot 工作区外的文件。模型通过 `send_message.paths` 只能选择工作区内的文件。添加时复制到当前会话存储，原文件后续修改不会改变附件。发送时与 Web 一样进入 user_utter、DST、历史和 Debug；无需新增工具或 Event。`/clear` 只取消待发送引用，不删除文件副本，副本沿用部署方的保留策略。
 
 ## Cmdline 收到文件
 
@@ -77,22 +77,32 @@ Bot 发送的附件在 Shell 中显示编号、文件名、大小和存储路径
 
 ## Bot 交付
 
-machine 环境可启用 `send_files`。它以 Pi AgentTool 格式定义，由 Cota 绑定当前会话，不接受模型提供的 user_id/session_id：
+`send_message` 发送一条独立消息。普通文字回复直接作为最终答复返回。工具可交付当前会话的附件，或向渠道为本轮声明的目标发送消息。默认策略自动提供本轮可用的发送能力。如果 Bot 已使用显式工具白名单，在其中使用新名称即可。
 
 ```yaml
 tools:
-  allow: [web_fetch, send_files]
+  allow: [web_fetch, send_message]
 ```
 
-参数为 `{"paths":["report.pdf"],"text":"报告已附上。"}`。路径相对 environment.workspace，也可使用其内部的绝对路径；拒绝越界、目录和符号链接。先复制文件，再持久化带附件的 bot_utter，随后进入正常投递。成功只表示已提交，不表示用户已经下载。
+| 用途 | 调用参数示例 |
+| --- | --- |
+| 把工作区文件交付到当前会话 | `{"paths":["report.pdf"],"text":"报告已附上。"}` |
+| 转发触发本轮的消息所附的文件 | `{"file_ids":["f_0123456789abcdef0123456789abcdef"]}` |
+| 向渠道声明的主聊天发送文字 | `{"target":"main_chat","text":"审阅已完成。"}` |
 
-`FileStorage.capabilities()` 返回实际 `max_file_bytes` 和 `max_attachments`，由 Runtime 传入 Pi 的 `send_files` 工具说明及数量约束。Bot 配套程序应在最终审校前按该上限检查导出文件，不能假定“PDF已生成”就能发送。默认仍为20 MiB与8个文件。
+省略 `target` 时交付到 `current`，沿用触发消息的回复路由。其他目标以本轮工具参数列出的名称为准，例如支持线程的渠道可提供 `main_chat`。当渠道只支持当前会话的普通文字回复时，模型直接回答，工具列表中省略 `send_message`。平台的用户、会话、聊天和线程标识由渠道从已保存的触发消息解析。群聊延迟重试时仍使用同一条触发消息。[渠道插件](../development/channel-plugins.md)
+
+`paths` 用于 machine 环境，路径相对 `environment.workspace`，也可使用其内部的绝对路径。Cota 拒绝越界路径、目录和符号链接，通过检查后复制文件。`file_ids` 使用本轮触发消息中的附件引用，按当前会话校验归属，即使同一会话中较早消息附有其他文件，也不能凭其 ID 转发。两种来源都要求渠道支持附件，文件类型也须符合渠道声明的 MIME 范围。若同时传入 `paths` 和 `file_ids`，两者合计占用本条消息的附件配额。附件和可选文字一起保存为一条 `bot_utter`，再进入正常投递。工具成功表示已提交投递。随后输出的最终文字是另一条消息。
+
+`FileStorage.capabilities()` 默认允许每个文件 20 MiB、每条消息 8 个附件。如果渠道声明了更小的 `max_file_bytes`，`send_message` 会向模型说明该上限，筛掉超限的入站附件，并在提交投递前检查工作区文件。Bot 配套程序应按本轮工具公布的限制检查导出文件。
+
+旧配置中的 `tools.allow: [send_files]` 仅保留向当前会话交付工作区文件的权限。需要转发触发消息中的附件，或授权渠道声明的其他目标时，可把白名单中的旧名称改为 `send_message`。`tools.deny: [send_files]` 继续禁用附件交付。模型只会看到新工具名 `send_message`。已持久化的 trace 和历史事件按原名 `send_files` 回放，原有附件仍使用保存的引用。
 
 整批路径先预检，任意文件无效时不部分交付。失败返回简洁的结构化信息，例如 `reason: file_too_large`、`file`、`actual_bytes`、`max_file_bytes`、`retryable: false` 与下一步建议；具体 reason 以实际返回为准。超限应调整导出或报告限制，不能原样重复调用。附件错误属于工具结果，不新增 Event。
 
 `environment.type: none` 不开放部署机器文件。受信任 SDK/工具可将自己生成的文件写入 FileStorage，并将引用放进 bot_utter；不能让模型随意选择宿主机路径。
 
-Web 支持附件；shell 输出副本位置。Channel 插件声明 `supports_attachments = True` 后负责平台文件上传及发送，通过绑定的 `channel.files.resolve(message.session_id, ref['id'])` 读取会话副本。未声明支持的 Channel 明确失败，可靠投递不会反复重试这种错误。飞书第一版仍只有文本，没有文件收发适配。
+Web 支持附件；shell 输出副本位置。Channel 插件可通过 `supports_attachments = True` 或本轮的 `describe_send` 声明附件能力，并负责平台文件上传及发送，通过绑定的 `channel.files.resolve(message.session_id, ref['id'])` 读取会话副本。未声明支持的 Channel 明确失败，可靠投递不会反复重试这种错误。飞书第一版仍只有文本，没有文件收发适配。
 
 ## 持久化与 SDK
 

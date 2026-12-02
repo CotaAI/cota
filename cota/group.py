@@ -126,7 +126,7 @@ class GroupConversation:
             if receipt is None:
                 await validate_session_mode(self.store, sid, 'group')
                 metadata = {'mode': 'group', 'sender': 'user', 'sender_id': inbound.sender_id,
-                            'channel': inbound.channel, 'chat_id': inbound.chat_id,
+                            **self.application._input_route(inbound),
                             'message_id': inbound.message_id, 'mentioned': inbound.mentioned}
                 if inbound.metadata:
                     metadata['channel_metadata'] = inbound.metadata

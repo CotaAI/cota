@@ -6,6 +6,7 @@ from .events import InboundMessage, OutboundMessage
 from .queue import MessageBus
 from .registry import ChannelRegistry
 from .context import ChannelContext
+from .sending import SendCapabilities, SendTarget
 
 
 def __getattr__(name):
@@ -26,6 +27,8 @@ __all__ = [
     "BaseChannel",
     "ChannelRegistry",
     "ChannelContext",
+    "SendCapabilities",
+    "SendTarget",
     "ChannelManager",
     "MessageBus",
     "InboundMessage",

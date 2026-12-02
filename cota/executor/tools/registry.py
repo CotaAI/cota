@@ -14,8 +14,9 @@ from cota.executor.environment import NATIVE_TOOLS
 
 logger = logging.getLogger(__name__)
 
-PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'send_files', 'query_knowledge'}
-RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule'}
+PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'query_knowledge'}
+# send_files remains a reserved policy name for existing deployments.
+RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule', 'send_message', 'send_files'}
 
 
 # =============================================================================
@@ -171,6 +172,14 @@ class ToolRegistry:
             tools = [t for t in tools if self._policy.is_allowed(t)]
         tools = [t for t in tools if t.enabled]
         return tools
+
+    def send_permissions(self) -> tuple[bool, bool]:
+        """Return (channel options, attachments), honoring legacy file-only policies."""
+        denied = self._policy.deny if self._policy else set()
+        full = self.is_allowed('send_message')
+        files = ('send_message' not in denied and 'send_files' not in denied
+                 and (full or self.is_allowed('send_files')))
+        return full, files
 
     async def connect_process(self, client) -> List[str]:
         """Register an explicit tool server during Bot setup and own its shutdown.

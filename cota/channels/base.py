@@ -8,8 +8,11 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Text
 from loguru import logger
 
+from cota.events import Event
+
 from .events import InboundMessage, OutboundMessage
 from .queue import MessageBus
+from .sending import SendCapabilities
 
 
 class BaseChannel(ABC):
@@ -50,6 +53,10 @@ class BaseChannel(ABC):
 
     def validate(self) -> None:
         """Validate adapter configuration without network or filesystem I/O."""
+
+    def describe_send(self, input_event: Event) -> SendCapabilities:
+        """Describe the content and destinations this input authorizes for send_message."""
+        return SendCapabilities(attachments=self.supports_attachments)
 
     def http_blueprint(self):
         """Optional Sanic Blueprint; Cota mounts it at /channels/{name}."""

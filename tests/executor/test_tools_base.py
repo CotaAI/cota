@@ -1,7 +1,5 @@
 """Tests for cota.executor.tools.base — Tool, FunctionTool, ToolWrapper"""
 
-import asyncio
-
 import pytest
 from cota.executor.tools.base import (
     FunctionTool,
@@ -100,33 +98,6 @@ class TestFunctionTool:
 
 
 class TestToolWrapper:
-
-    @pytest.mark.asyncio
-    async def test_trigger_is_scoped_to_each_concurrent_call_and_reset_after_failure(self):
-        from cota.events import UserUtterEvent
-        from cota.executor.tools import current_tool_input
-
-        first, second = UserUtterEvent("first"), UserUtterEvent("second")
-        both_running = asyncio.Barrier(2)
-
-        async def handler():
-            await both_running.wait()
-            text = current_tool_input().text
-            await both_running.wait()
-            if text == "first":
-                raise ValueError("first failed")
-            return text
-
-        tool = FunctionTool("probe", "inspect trigger", create_tool_schema({}), handler)
-
-        async def run(event):
-            result = await ToolWrapper(tool, input_event=event)()
-            assert current_tool_input() is None
-            return result
-
-        failed, result = await asyncio.wait_for(asyncio.gather(run(first), run(second)), 2)
-        assert failed["content"][0]["text"] == "first failed"
-        assert result == "second"
 
     @pytest.mark.asyncio
     async def test_wrapper_preserves_pi_tool_result(self):

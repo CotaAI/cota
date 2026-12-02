@@ -22,7 +22,6 @@ def bundle(tmp_path):
     (vendor / 'web-fetch.mjs').write_text('web-fetch')
     (vendor / 'image-generate.mjs').write_text('image-generate')
     (vendor / 'image-understand.mjs').write_text('image-understand')
-    (vendor / 'files.mjs').write_text('files')
     (vendor / 'context.mjs').write_text('context')
     (vendor / 'image-context.mjs').write_text('images')
     (vendor / 'model.mjs').write_text('model')
@@ -132,7 +131,7 @@ def test_native_tool_adapter_is_required_in_bundle(tmp_path):
     builder = load_builder()
     assert 'tools.mjs' in builder.INPUTS
     assert 'context.mjs' in builder.INPUTS
-    assert 'files.mjs' in builder.INPUTS
+    assert all((builder.SOURCE / name).is_file() for name in builder.INPUTS)
     root = bundle(tmp_path)
     (root / '_vendor/tools.mjs').unlink()
     with pytest.raises(RuntimeError, match='reinstall'):

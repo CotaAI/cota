@@ -110,6 +110,25 @@ class DST:
             fields['channel_metadata'] = deepcopy(route)
         return {'source': source, **fields}
 
+    def send_message_chat_id(self, event_id):
+        """Return a destination only for a reply linked to its send_message call."""
+        from cota.inputs import is_scheduled_session
+        reply = self._event_map.get(event_id)
+        if (reply is None or reply.type != EventType.BOT_UTTER or reply.metadata.get('source') != 'tool'
+                or 'send_target' not in reply.metadata or is_scheduled_session(self.session_id)):
+            return None
+        owner = self._event_map.get(reply.payload.get('tool_event_id'))
+        if (owner is None or owner.type != EventType.TOOL_STARTED or owner.tool != 'send_message'
+                or owner.run_id != reply.run_id):
+            return None
+        target = reply.metadata['send_target']
+        if not isinstance(target, dict) or set(target) != {'chat_id'}:
+            raise ValueError('send_target must contain only chat_id')
+        chat_id = target['chat_id']
+        if not isinstance(chat_id, str) or not chat_id.strip() or len(chat_id) > 255:
+            raise ValueError('send_target.chat_id must be a nonempty string of at most 255 characters')
+        return chat_id
+
     @property
     def created_at(self):
         return self._created_at

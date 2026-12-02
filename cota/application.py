@@ -245,14 +245,17 @@ class Application:
             lock = self._submission_locks[inbound.session_key] = asyncio.Lock()
         async def execute(message):
             if schedule is not None:
-                processor = Processor(self.agent, self.store, sanitize_errors=True)
-                processor.set_delivery_target(schedule.get('route'))
+                route = schedule.get('route')
+                channel = self._bound_channel(route['channel'], route['scope']) if route else None
+                processor = Processor(self.agent, self.store, sanitize_errors=True,
+                    channel_lookup=lambda name: channel if route and name == route['channel'] else None)
+                processor.set_delivery_target(route)
                 return await processor.handle_recorded_message(message, isolated=True)
             return await self._execute(message, on_reply=on_reply)
         async def record():
             await validate_session_mode(self.store, inbound.session_key, 'direct')
             metadata = {'sender': 'user', 'sender_id': inbound.sender_id,
-                        'channel': inbound.channel, 'chat_id': inbound.chat_id,
+                        **self._input_route(inbound),
                         'media': inbound.media, 'channel_metadata': inbound.metadata,
                         'received_at': inbound.timestamp.isoformat(),
                         'message_id': inbound.message_id, 'accepted': True,
@@ -280,7 +283,9 @@ class Application:
             sender_id=metadata['sender_id'], chat_id=metadata.get('chat_id', event['session_id']),
             content=event['payload']['text'], media=metadata.get('media', []),
             metadata=metadata.get('channel_metadata', {}), session_key_override=event['session_id'],
-            message_id=metadata['message_id'], conversation_type='direct',
+            message_id=metadata['message_id'], conversation_type=metadata.get('mode', 'direct'),
+            mentioned=metadata.get('mentioned', False), sender_name=metadata.get('sender_name'),
+            reply_to=metadata.get('reply_to'),
             attachments=event['payload'].get('attachments', []))
 
     async def _recover_session(self, session_id, exclude=None):
@@ -333,18 +338,40 @@ class Application:
         except Exception:
             logging.getLogger(__name__).exception('Unstarted input recovery stopped')
 
-    def _processor(self, inbound, on_input=None, on_reply=None):
-        processor = Processor(self.agent, self.store, self.runner.message_bus, sanitize_errors=True)
+    def _input_route(self, inbound):
+        route = {'channel': inbound.channel, 'chat_id': inbound.chat_id}
         channel = self.runner.get_channel(inbound.channel)
+        if getattr(channel, 'durable_delivery', False):
+            route['delivery_scope'] = channel.delivery_scope
+        return route
+
+    async def _reply_origin(self, inbound):
+        # Redeliveries may change transport fields without changing input identity.
+        event = await self.store.event_by_id(inbound.session_key, input_event_id(inbound.message_id))
+        if event is None:
+            return inbound, None
+        origin = self._recorded_inbound({**event, 'session_id': inbound.session_key})
+        return origin, event['payload']['metadata'].get('delivery_scope')
+
+    def _bound_channel(self, name, scope):
+        channel = self.runner.get_channel(name)
+        if scope is not None and getattr(channel, 'delivery_scope', None) != scope:
+            return None  # Outbox waits for the original account to be configured.
+        return channel
+
+    def _processor(self, inbound, on_input=None, on_reply=None, *, scope=None):
+        channel = self._bound_channel(inbound.channel, scope)
+        processor = Processor(self.agent, self.store, self.runner.message_bus, sanitize_errors=True,
+                              channel_lookup=lambda name: channel if name == inbound.channel else None)
         if getattr(channel, 'supports_streaming', False):
             async def stream(frame):
                 # Identity comes from the admitted inbound route, never model data.
                 if frame.get('session_id') == inbound.session_key:
                     await channel.send_stream(inbound.session_key, frame)
             processor.set_stream_callback(stream)
-        if on_reply is None and getattr(channel, 'durable_delivery', False):
+        if on_reply is None and (scope is not None or getattr(channel, 'durable_delivery', False)):
             processor.set_delivery_target({'channel': inbound.channel,
-                                           'scope': channel.delivery_scope,
+                                           'scope': scope or channel.delivery_scope,
                                            'chat_id': inbound.chat_id})
         if on_input is not None:
             processor.set_input_callback(on_input)
@@ -358,11 +385,13 @@ class Application:
         return processor
 
     async def _execute(self, inbound, on_input=None, on_reply=None):
-        processor = self._processor(inbound, on_input, on_reply)
+        inbound, scope = await self._reply_origin(inbound)
+        processor = self._processor(inbound, on_input, on_reply, scope=scope)
         return await processor.handle_recorded_message(inbound)
 
     async def _execute_group(self, inbound, reason, on_reply, *, expected_sequence=None):
-        processor = self._processor(inbound, on_reply=on_reply)
+        inbound, scope = await self._reply_origin(inbound)
+        processor = self._processor(inbound, on_reply=on_reply, scope=scope)
         return await processor.handle_group_message(inbound, reason=reason, expected_sequence=expected_sequence)
 
     async def delivery_status(self, session_id, event_id):

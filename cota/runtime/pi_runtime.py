@@ -6,7 +6,7 @@ environment authorization and backend operations enforce native tool access.
 """
 import asyncio
 from contextlib import nullcontext
-from copy import copy
+from copy import copy, deepcopy
 import json
 import logging
 import re
@@ -18,7 +18,7 @@ from uuid import uuid4
 from cota.inputs import is_scheduled_session
 from cota.events import EventType, BotUtterEvent
 from cota.delegation import DelegatedBotTool
-from cota.files import FileStorage
+from cota.channels.sending import SendCapabilities
 from cota.events.utils.tool import text_result
 from cota.executor.tools.base import ToolWrapper
 from cota.executor.tools.registry import PI_EXTENSION_TOOLS
@@ -55,7 +55,7 @@ class PiAgentRuntime:
 
     def __init__(self, agent, dst, session_id, prompt=None, llm=None,
                  max_iterations=15, *, checkpoint=None, store=None, sanitize_errors=False,
-                 delegation=None, timeout=None):
+                 delegation=None, timeout=None, channel_lookup=None):
         validate_runtime_selection(agent.dialogue)
         self.agent = agent
         self.dst = dst
@@ -76,6 +76,10 @@ class PiAgentRuntime:
         self.group_trigger = None
         self.input_event_id = None
         self._schedule_tool = None
+        self.channel_lookup = channel_lookup
+        self._send_capabilities = SendCapabilities()
+        self._send_file_ids = ()
+        self._scheduled = is_scheduled_session(session_id)
         self._store = store
         self._channel_callback = None
         self._stream_callback = None
@@ -101,7 +105,9 @@ class PiAgentRuntime:
         self._knowledge = getattr(agent, 'knowledge', None)
         self._subagent_steps = {}
         self._available_skills = []
-        self._images = ContextImages(dst, files=getattr(agent, 'files', None),
+        self._files = (getattr(agent, 'files', None)
+                       if agent.config_path or getattr(agent, '_files', None) is not None else None)
+        self._images = ContextImages(dst, files=self._files,
                                      local_files=self._environment.type == 'machine')
         self._checkpoint_callback = checkpoint
         self._checkpoint_failed = False
@@ -206,20 +212,51 @@ class PiAgentRuntime:
             result['supportsReferences'] = False
         return result
 
-    def _files_allowed(self):
-        event = self.dst.execution_input or self.dst.latest_user_event
-        channel = event.metadata.get('channel') if event is not None else None
-        if event is not None and is_scheduled_session(self.session_id):
-            route = (event.metadata.get('schedule') or {}).get('route') or {}
-            channel = route.get('channel', channel)
-        return (self._delegation is None and self._environment.type == 'machine'
-                and getattr(self.agent, '_attachment_channels', {}).get(channel, True)
-                and getattr(self.agent, 'deploy', DEFAULT_DEPLOY) == self._deploy
-                and getattr(self.agent, 'environment', ExecutionEnvironment()) == self._environment
-                and (getattr(self.agent, 'config_path', None) or getattr(self.agent, '_files', None))
-                and getattr(self.agent, 'files', None) is not None
-                and self._tool_registry.is_allowed('send_files')
-                and self.agent.get_tool_registry().is_allowed('send_files'))
+    def _bind_send(self):
+        event = self.dst.execution_input
+        if event is None or self._delegation is not None:
+            return
+        name = event.metadata.get('channel')
+        if self._scheduled:
+            route = (event.metadata.get('schedule') or {}).get('route')
+            if not route:
+                return
+            name = route['channel']
+        channel = self.channel_lookup(name) if self.channel_lookup else None
+        describe = getattr(channel, 'describe_send', None)
+        if describe is not None:
+            try:
+                caps = describe(event)
+                if not isinstance(caps, SendCapabilities):
+                    raise TypeError('Channel.describe_send must return SendCapabilities')
+                self._send_capabilities = deepcopy(caps)
+            except Exception:
+                logger.exception('Disabling send_message for this turn: channel %s declaration failed', name)
+                self._send_capabilities = SendCapabilities()
+                return
+        elif channel is not None:
+            self._send_capabilities = SendCapabilities(attachments=getattr(channel, 'supports_attachments', False) is True)
+        else:
+            # SDK submissions and bare runtime turns expose files via committed history.
+            builtin_files = self.channel_lookup is None and name in ('cmdline', 'web')
+            self._send_capabilities = SendCapabilities(attachments=name in (None, 'application') or builtin_files)
+        caps = self._send_capabilities
+        self._send_file_ids = tuple(item['id'] for item in event.payload.get('attachments', [])
+                                    if caps.accepts_attachment(item))
+
+    def _send_schema(self):
+        if (getattr(self.agent, 'deploy', DEFAULT_DEPLOY) != self._deploy
+                or getattr(self.agent, 'environment', ExecutionEnvironment()) != self._environment):
+            return None
+        full, files = self._tool_registry.send_permissions()
+        live_full, live_files = self.agent.get_tool_registry().send_permissions()
+        full = full and live_full
+        files = files and live_files and self._files is not None
+        return self._send_capabilities.tool_schema(
+            paths=files and self._environment.type == 'machine',
+            file_ids=self._send_file_ids if full and files else (),
+            targets=full and not self._scheduled,
+            limits=self._files.capabilities() if files else {})
 
     def _get_tools_schema(self):
         return [tool.to_openai_schema() for tool in self._allowed_tools()]
@@ -241,7 +278,8 @@ class PiAgentRuntime:
         add('web_fetch', 'cota', self._web_fetch_allowed(), 'Disabled by tools policy')
         add('image_generate', 'cota', self._image_generate_allowed(), 'Requires image-generate endpoint in llms and tool permission')
         add('image_understand', 'cota', self._image_understand_allowed(), 'Requires image-understanding endpoint in llms and tool permission')
-        add('send_files', 'cota', bool(self._files_allowed()), 'Requires machine execution, tool permission and a file-capable channel')
+        add('send_message', 'cota', self._send_schema() is not None,
+            'No permitted attachment, channel option or alternative destination for this input')
         add('query_knowledge', 'cota', self._knowledge_allowed(), 'Requires a knowledge source and tool permission')
         allowed = {tool.name for tool in self._allowed_tools()}
         add('schedule', 'cota', 'schedule' in allowed,
@@ -322,6 +360,8 @@ class PiAgentRuntime:
         runtime_context = self._runtime_context
         messages = [{'role': 'system', 'content': base, 'timestamp': 0}] + messages
         tools = self._get_tools_schema()
+        if (send := self._send_schema()) is not None:
+            tools.append(send)
         native_tools = payload.get('nativeTools', [])
         names = [item['function']['name'] for item in native_tools]
         if len(set(names)) != len(names) or set(names) != self._native_tools:
@@ -334,7 +374,6 @@ class PiAgentRuntime:
                   tool['function']['name'] == 'web_fetch' and self._web_fetch_allowed()
                   or tool['function']['name'] == 'image_generate' and self._image_generate_allowed()
                   or tool['function']['name'] == 'image_understand' and self._image_understand_allowed()
-                  or tool['function']['name'] == 'send_files' and self._files_allowed()
                   or tool['function']['name'] == 'query_knowledge' and self._knowledge_allowed()]
         tools += native_tools
         tools.sort(key=lambda tool: tool['function']['name'])
@@ -436,7 +475,6 @@ class PiAgentRuntime:
                             or payload['name'] == 'web_fetch' and self._web_fetch_allowed()
                             or payload['name'] == 'image_generate' and self._image_generate_allowed()
                             or payload['name'] == 'image_understand' and self._image_understand_allowed()
-                            or payload['name'] == 'send_files' and self._files_allowed()
                             or payload['name'] == 'query_knowledge' and self._knowledge_allowed()))
             return {'allowed': allowed, 'reason': 'Tool permission or execution binding is unavailable or changed'}
         if method == 'tool_result':
@@ -482,23 +520,6 @@ class PiAgentRuntime:
             })
             await self._checkpoint()
             return {'messages': self._working_context(), 'imageResources': self._images.catalog()}
-        if method == 'send_files':
-            self._trace.require_started(payload['toolCallId'], 'send_files', payload['args'])
-            try:
-                if not self._files_allowed():
-                    raise ValueError('File delivery is unavailable for this deployment or tool policy')
-                references = await asyncio.to_thread(self.agent.files.import_paths, self.session_id,
-                    self.dst.user_id, self._environment.workspace, payload['args']['paths'])
-            except (OSError, ValueError) as error:
-                details = getattr(error, 'details', {})
-                text = json.dumps({'error': str(error), **details}, ensure_ascii=False) if details else str(error)
-                return {'content': [{'type': 'text', 'text': text}], 'details': details, 'isError': True}
-            self.dst.append_event(BotUtterEvent(payload['args'].get('text', ''), attachments=references,
-                metadata=self.dst.reply_metadata('tool'), tool_event_id=self._trace.tool_source(payload['toolCallId']),
-                run_id=self.dst.execution['run_id']))
-            await self._checkpoint()
-            return {'content': [{'type': 'text', 'text': json.dumps({'attachments': references,
-                'status': 'committed'}, ensure_ascii=False)}], 'details': {}, 'isError': False}
         if method == 'model':
             try:
                 self._trace.image_projection = payload.get('contextBudget', {}).get('image_projection')
@@ -564,24 +585,66 @@ class PiAgentRuntime:
             return result['details']
         return text_result(result['content'])
 
+    async def _send_message(self, args, schema, start):
+        caps = self._send_capabilities
+        try:
+            target = caps.validate_call(args, schema)
+            paths, file_ids = args.get('paths', []), args.get('file_ids', [])
+            references = []
+            if paths or file_ids:
+                if len(paths) + len(file_ids) > self._files.capabilities()['max_attachments']:
+                    raise ValueError('Too many attachments in one message')
+                if file_ids:
+                    references = await asyncio.to_thread(self._files.references, self.session_id, file_ids)
+                    if any(not caps.accepts_attachment(item) for item in references):
+                        raise ValueError('This channel cannot send the requested attachment type or size')
+                if paths:
+                    constraints = {'accepts_mime': caps.accepts_mime} if caps.mime_types else {}
+                    if caps.max_file_bytes is not None:
+                        constraints['max_file_bytes'] = caps.max_file_bytes
+                    references.extend(await asyncio.to_thread(
+                        self._files.import_paths, self.session_id, self.dst.user_id,
+                        self._environment.workspace, paths, **constraints))
+        except (ValueError, OSError) as error:
+            details = getattr(error, 'details', {})
+            if caps.max_file_bytes is not None and 'max_file_bytes' in details:
+                details = {**details, 'max_file_bytes': min(details['max_file_bytes'], caps.max_file_bytes)}
+            text = json.dumps({'error': str(error), **details}, ensure_ascii=False) if details else str(error)
+            return {'content': [{'type': 'text', 'text': text}], 'details': details, 'isError': True}
+
+        metadata = self.dst.reply_metadata('tool')
+        if target != 'current':
+            destination = caps.targets[target]
+            metadata = {'source': 'tool', 'send_target': {'chat_id': destination.chat_id},
+                        'channel_metadata': destination.metadata}
+        options = {key: args[key] for key in caps.parameters if key in args}
+        if options:
+            metadata['send_options'] = options
+        self.dst.append_event(BotUtterEvent(args.get('text', ''), attachments=references,
+            metadata=metadata, tool_event_id=start.event_id, run_id=start.run_id))
+        return {'status': 'committed', 'attachments': references}
+
     async def _execute_tool(self, payload):
         name, args, call_id = payload['name'], payload['args'], payload['toolCallId']
         start = self._trace.require_started(call_id, name, args)
         tool = next((t for t in self._allowed_tools() if t.name == name), None)
-        if tool is None:
+        send_schema = self._send_schema() if name == 'send_message' else None
+        if tool is None and send_schema is None:
             reason = f'Tool not allowed: {name}'
             response = {'content': [{'type': 'text', 'text': reason}],
                         'details': {}, 'isError': True}
             self._trace.result(call_id, name, args, None, response, executed=False)
             await self._checkpoint()
             return response
-        if isinstance(tool, DelegatedBotTool):
+        if send_schema is not None:
+            raw_result = await self._send_message(args, send_schema, start)
+        elif isinstance(tool, DelegatedBotTool):
             if self._execution_store is None or self._checkpoint_callback is None or 'delegation' not in start.payload:
                 raise ValueError('Bot delegation requires a committed tool start and a Store')
             raw_result = await tool.execute(task=args['task'], store=self._execution_store, start=start,
                                             parent_session_id=self.session_id)
         else:
-            raw_result = await ToolWrapper(tool, input_event=self.dst.execution_input)(**args)
+            raw_result = await ToolWrapper(tool)(**args)
         if isinstance(raw_result, dict) and isinstance(raw_result.get('content'), list):
             model_result = {**raw_result, 'details': raw_result.get('details', {}),
                             'isError': bool(raw_result.get('isError'))}
@@ -643,6 +706,7 @@ class PiAgentRuntime:
                 **({'delegation': origin} if origin is not None else {}),
                 **(self.group_trigger or {}),
             }, run_id=current_run_id))
+            self._bind_send()
             if self.group_trigger:
                 messages = self._working_context()
             await self._checkpoint()
@@ -672,7 +736,6 @@ class PiAgentRuntime:
                 model['contextWindow'] = capacity
             outcome = await self._bridge.run({'messages': messages, 'imageResources': self._images.catalog(),
                                                'maxIterations': self.max_iterations,
-                                               'fileLimits': (getattr(self.agent, 'files', None) or FileStorage).capabilities(),
                                                **({'provider': provider} if provider else {}),
                                                **({'knowledge': {'guidance': self._knowledge.guidance}}
                                                   if self._knowledge_allowed() else {}),

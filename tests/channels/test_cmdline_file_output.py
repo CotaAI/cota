@@ -85,7 +85,7 @@ async def test_missing_attachment_reports_failure_and_other_files_still_display(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('debug', [False, True])
-async def test_actual_pi_send_files_reaches_terminal_through_processor_bus(tmp_path, monkeypatch, mock_agent, capsys, debug):
+async def test_actual_pi_send_message_reaches_terminal_through_processor_bus(tmp_path, monkeypatch, mock_agent, capsys, debug):
     from cota.channels.events import InboundMessage
     from cota.executor.environment import ExecutionEnvironment
     from cota.executor.tools import ToolPolicy
@@ -102,7 +102,7 @@ async def test_actual_pi_send_files_reaches_terminal_through_processor_bus(tmp_p
     mock_agent.environment = ExecutionEnvironment('machine', str(workspace))
     mock_agent.get_tool_registry().set_policy(ToolPolicy(allow=['send_files']))
     mock_agent._llm_mock.generate_chat.side_effect = [
-        {'tool_calls': [call('send_files', {'paths': ['分镜.md']}, 'send')]},
+        {'tool_calls': [call('send_message', {'paths': ['分镜.md']}, 'send')]},
         {'content': '请确认草案。'},
     ]
     store = SQLStore(db=str(tmp_path / 'events.db'))
