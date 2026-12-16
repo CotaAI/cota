@@ -3,6 +3,30 @@
 from copy import deepcopy
 from hashlib import sha256
 from uuid import uuid4
+import json
+
+from cota.events.utils import _json_native, canonical_json
+
+
+def json_snapshot(value, limit):
+    """Detach mutable JSON at the application boundary, before queueing or tracing."""
+    try:
+        if not _json_native(value):
+            raise ValueError
+        data = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError('Context must contain JSON values') from None
+    if len(data) > limit:
+        raise ValueError(f'Context exceeds {limit} bytes')
+    return json.loads(data)
+
+
+def input_context(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('Input context must be a JSON object')
+    return json_snapshot(value, 8192)
 
 
 class InputConflict(ValueError):
@@ -37,6 +61,8 @@ def canonical_input(message):
                          'text': message.content or '', 'media': message.media, 'execute': True})
         if getattr(message, 'attachments', None):
             value['attachments'] = deepcopy(message.attachments)
+        if getattr(message, 'context', None) is not None:
+            value['context'] = canonical_json(message.context)
         if getattr(message, 'conversation_type', None) == 'group':
             value.pop('execute')
             value.update(mode='group', mentioned=message.mentioned, reply_to=message.reply_to,
@@ -59,6 +85,8 @@ def event_input(event):
     if payload.get('attachments'):
         value['attachments'] = deepcopy(payload['attachments'])
 
+    if 'context' in payload:
+        value['context'] = canonical_json(payload['context'])
     if metadata.get('mode') == 'group':
         value.pop('execute')
         value.update(mode='group', mentioned=metadata.get('mentioned', False),

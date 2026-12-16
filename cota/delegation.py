@@ -105,6 +105,8 @@ class DelegatedBotTool(Tool):
             if self._agent is None:
                 from cota.agent import Agent
 
+                if (self.spec.path / 'app/main.py').is_file():
+                    logger.warning('Delegated Bot %s skips app/main.py and its Context providers', self.name)
                 agent = Agent.load_from_path(str(self.spec.path), store=store, delegate_of=self.parent_deploy)
                 try:
                     await agent.async_setup()

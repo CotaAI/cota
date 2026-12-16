@@ -67,13 +67,14 @@ class Processor:
         store: Store,
         message_bus: Optional[MessageBus] = None,
         sanitize_errors: bool = False,
-        *, channel_lookup=None,
+        *, channel_lookup=None, app_context=None,
     ):
         self.agent = agent
         self.store = store
         self.dst = None
         self.message_bus = message_bus
         self.channel_lookup = channel_lookup
+        self.app_context = app_context
         self.sanitize_errors = sanitize_errors
         self._channel_callback: Optional[Callable] = None
         self._input_callback: Optional[Callable] = None
@@ -176,7 +177,7 @@ class Processor:
         self.dst.append_event(UserUtterEvent(
             event_id=input_event_id(inbound.message_id),
             text=inbound.content or "",
-            attachments=inbound.attachments,
+            attachments=inbound.attachments, context=inbound.context,
             metadata={
                 "sender": "user",
                 "sender_id": inbound.sender_id,
@@ -306,6 +307,7 @@ class Processor:
             checkpoint=self.save_tracker,
             store=self.store,
             channel_lookup=self.channel_lookup,
+            app_context=self.app_context,
             sanitize_errors=self.sanitize_errors if sanitize_errors is None else sanitize_errors,
         )
 

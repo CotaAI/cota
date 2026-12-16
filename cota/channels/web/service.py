@@ -55,7 +55,7 @@ class WebService:
         return await self.application.conversation_summary(session_id, after=after, exclude_sender=user_id)
 
     async def submit(self, user_id, session_id, message_id=None, text=None, *, mentioned=False, reply_to=None,
-                     attachments=None):
+                     attachments=None, context=None):
         await self.authorize(user_id, session_id)
         references = (await asyncio.to_thread(self.agent.files.references, session_id, attachments)
                       if attachments is not None else [])
@@ -64,7 +64,7 @@ class WebService:
         inbound = InboundMessage(channel='web', sender_id=user_id, chat_id=session_id,
                                  session_key_override=session_id, content=text, message_id=message_id,
                                  mentioned=mentioned, reply_to=reply_to,
-                                 attachments=references,
+                                 attachments=references, context=context,
                                  conversation_type=(getattr(self.agent, 'dialogue', None) or {}).get('mode', 'direct'))
         async def input_committed(event):
             if self.transport:

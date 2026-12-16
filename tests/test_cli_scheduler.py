@@ -20,6 +20,7 @@ async def test_shell_scheduler_preserves_owner_and_session_without_direct_execut
     await saved['callback'](SimpleNamespace(id='job', name='reminder', session_id='cmdline:one',
                                            user_id='alice', payload={'text': 'hello'}))
     inbound = await bus.consume_inbound()
+    assert inbound.channel == 'cmdline' and inbound.metadata['source'] == 'scheduler'
     assert inbound.sender_id == 'alice' and inbound.session_key == 'cmdline:one'
     assert inbound.content == '[定时提醒] hello'
 

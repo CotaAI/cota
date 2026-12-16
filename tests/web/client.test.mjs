@@ -13,7 +13,7 @@ function harness(options = {}, fetch = undefined) {
     frame(data) {this.onmessage({data:JSON.stringify(data)});}
   }
   let nextTimer=0;
-  const context=vm.createContext({options,fetch,URL,WebSocket:Socket,location:{href:'http://localhost/'},crypto:{randomUUID:()=> 'id1'},
+  const context=vm.createContext({options,fetch,URL,TextEncoder,WebSocket:Socket,location:{href:'http://localhost/'},crypto:{randomUUID:()=> 'id1'},
     localStorage:{getItem:key=>stored.get(key),setItem:(key,value)=>stored.set(key,value)},
     setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(readFileSync('cota/channels/utils/cota.js','utf8')+'\nglobalThis.client=new CotaClient(options);',context);
@@ -272,5 +272,22 @@ test('tool-only request closes its empty preview before the next text request co
   assert.equal(client.streams.size,1);
   ws.frame({type:'message',session_id:'s',event_id:'e',sequence:1,role:'bot',request_id:'answer',text:'done'});
   assert.equal(client.streams.size,0);assert.equal(client.state.messages.length,1);
+  client.close();
+});
+
+test('page context is captured before awaiting readiness and retained across reconnects', async () => {
+  const {client,sockets,timers}=harness();
+  const context={selection:{id:'living-room'}};
+  const sent=client.chat('status','page',{context});
+  context.selection.id='kitchen';
+  await sent;
+  const ws=sockets[0];ws.onopen();ws.frame({type:'ready',cursor:0});
+  assert.deepEqual(ws.sent.at(-1).context,{selection:{id:'living-room'}});
+  ws.close();[...timers.values()].at(-1)();
+  const resumed=sockets[1];resumed.onopen();resumed.frame({type:'ready',cursor:0});
+  assert.deepEqual(resumed.sent.at(-1),ws.sent.at(-1));
+  for (const invalid of [null, [], {label:'界'.repeat(3000)}])
+    await assert.rejects(client.chat('hello','bad',{context:invalid}),/context/);
+  assert.equal(client.state.pending.bad,undefined);
   client.close();
 });

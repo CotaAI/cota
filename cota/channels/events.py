@@ -28,6 +28,7 @@ class InboundMessage:
     reply_to: Optional[str] = None
     conversation_type: Optional[str] = None
     attachments: List[Dict[str, Any]] = field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
 
     def __post_init__(self):
         from cota.files import validate_attachments
@@ -40,7 +41,8 @@ class InboundMessage:
                 raise ValueError(f'{key} must be nonempty text of at most 255 characters')
         if self.conversation_type not in (None, 'direct', 'group'):
             raise ValueError('conversation_type must be direct or group')
-        from cota.inputs import message_id
+        from cota.inputs import input_context, message_id
+        self.context = input_context(self.context)
         self.message_id = message_id(self.message_id)
 
     @property

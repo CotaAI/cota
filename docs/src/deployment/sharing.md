@@ -34,8 +34,12 @@ my-bot/
 ├── skills/                   # 业务能力说明与必要资源
 ├── policy/                   # 审核后的业务案例
 ├── models/                   # 可选、与配置/案例匹配的训练产物
-└── requirements.txt          # 可选业务依赖；Cota 不自动执行安装
+├── app/main.py               # 可选的可信 Python 应用入口
+├── pyproject.toml            # 可选的 uv 项目依赖
+└── uv.lock                   # 对应项目锁文件
 ```
+
+含 [应用入口](../development/bot-app.md) 的 Bot 启动时会执行 Python 代码。接收方应先审查入口和依赖，在项目目录运行 `uv sync --locked`。
 
 接收方自用时保持默认配置即可（默认 `deploy: personal`，`environment.type: machine`）。不需要原生工具时显式设 `environment: {type: none}`。模式切换需要重新加载配置，不改变既有会话身份校验。
 

@@ -62,6 +62,7 @@ class Agent:
         self.workspace_path: Optional[Text] = None
 
         self.user_memory = None
+        self._application_owner = None
         self.scheduler_enabled = False
         self.scheduler = None  # Attached only while the owning Application is serving.
         self._tool_registry: Optional[ToolRegistry] = None

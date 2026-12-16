@@ -4,9 +4,15 @@ Authentication and conversation membership belong to the caller. A session can
 contain several users; its latest user identity is never an ownership rule.
 """
 import asyncio
+from contextlib import AsyncExitStack
+import inspect
+import logging
+from pathlib import Path
 from dataclasses import dataclass, field, replace
 from weakref import WeakValueDictionary
 
+from cota.app.context import ContextRegistry
+from cota.app.loader import setup_app
 from cota.channels.events import InboundMessage
 from cota.channels.runner import ChannelRunner
 from cota.conversation import message_record
@@ -96,6 +102,10 @@ class Application:
     def __init__(self, agent, channels=None, concurrency=8, max_pending=256, *, channel_limits=None,
                  channel_registry=None):
         self.agent = agent
+        path = getattr(agent, 'config_path', None)
+        self.root = Path(path).resolve() if path else None
+        self._resources = AsyncExitStack()
+        self.context = ContextRegistry()
         dialogue = getattr(agent, 'dialogue', None) or {}
         mode = dialogue.get('mode', 'direct')
         if mode not in ('direct', 'group') or dialogue.get('response', 'passive') not in ('passive', 'proactive'):
@@ -111,6 +121,7 @@ class Application:
         self._starting = False
         self._closed = False
         self._lifecycle_lock = asyncio.Lock()
+        self._setup_task = None
         self._close_task = None
         self._recovery_task = None
         self._submission_locks = WeakValueDictionary()
@@ -122,6 +133,24 @@ class Application:
         if getattr(agent, 'scheduler_enabled', False) is True:
             from cota.executor.scheduler.application import ScheduledRuns
             self.scheduled_runs = ScheduledRuns(self)
+
+    def on_close(self, callback):
+        """Register a quick synchronous or async cleanup. Last registered runs first."""
+        if self._closed and not self._starting:
+            raise RuntimeError('Application is closed')
+        if not callable(callback):
+            raise TypeError('on_close needs a callable')
+
+        async def release():
+            try:
+                async with asyncio.timeout(self.runner.shutdown_timeout):
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        await result
+            except (Exception, asyncio.CancelledError):
+                logging.getLogger(__name__).exception('Bot application cleanup failed')
+
+        self._resources.push_async_callback(release)
 
     async def _receive_channel(self, inbound):
         # A listener may deliver immediately after its own start() returns,
@@ -138,6 +167,8 @@ class Application:
         return self.runner.prepare_channels()
 
     async def start(self, configure=None):
+        if self._setup_task is asyncio.current_task():
+            raise RuntimeError('setup cannot restart its Application')
         try:
             async with self._lifecycle_lock:
                 if self._closed:
@@ -148,10 +179,24 @@ class Application:
                 try:
                     if self.scheduled_runs:
                         await self.scheduled_runs.start()
+                    if getattr(self.agent, '_application_owner', None) is not None:
+                        raise RuntimeError('Agent already belongs to a running Application')
+                    self.agent._application_owner = self
                     await self.agent.async_setup()
+                    if self.root is not None and not self._closed and (self.root / 'app/main.py').exists():
+                        self._setup_task = asyncio.create_task(setup_app(self))
+                        try:
+                            await self._setup_task
+                        finally:
+                            self._setup_task = None
+                    self.context.freeze()
+                    if self._closed:
+                        raise RuntimeError('Application closed during startup')
                     await self.runner.start(configure=configure)
                 finally:
                     self._starting = False
+                if self._closed:
+                    raise RuntimeError('Application closed during startup')
                 self._started = True
                 self._channel_ready.set()
                 self._recovery_task = asyncio.create_task(self._recover_unstarted())
@@ -163,11 +208,15 @@ class Application:
         return self
 
     async def close(self):
+        if self._setup_task is asyncio.current_task():
+            raise RuntimeError('setup cannot close its Application')
         # Mark admission closed before the first await. All callers share one
         # retained task; cancelling a waiter cannot abandon channel cleanup.
         self._closed = True
         self._channel_ready.set()  # Release listeners on partial startup failure.
         if self._close_task is None:
+            if self._setup_task is not None:
+                self._setup_task.cancel()
             self._close_task = asyncio.create_task(self._teardown())
         await asyncio.shield(self._close_task)
 
@@ -189,9 +238,14 @@ class Application:
             try:
                 await self.group.drain()
             finally:
-                # A second Application can lose the lock on the very same Agent object.
-                if not self.scheduled_runs or getattr(self.agent, 'scheduler', None) in (None, self.scheduled_runs):
-                    await self.agent.cleanup()
+                self.context.close()
+                await self._resources.aclose()
+                # A competing Application must never close the active owner's clients.
+                if getattr(self.agent, '_application_owner', None) in (None, self):
+                    try:
+                        await self.agent.cleanup()
+                    finally:
+                        self.agent._application_owner = None
 
     async def __aenter__(self):
         return await self.start()
@@ -204,13 +258,13 @@ class Application:
         return self._started and not self._closed and self.runner._running
 
     async def submit(self, *, user_id, session_id, text='', message_id=None, mentioned=False, sender_name=None, reply_to=None,
-                     attachments=None):
+                     attachments=None, context=None):
         _identifier('user_id', user_id)
         _identifier('session_id', session_id)
         return await self.submit_message(InboundMessage(
             channel='application', sender_id=user_id, chat_id=session_id, content=text,
             session_key_override=session_id, message_id=message_id, mentioned=mentioned,
-            sender_name=sender_name, reply_to=reply_to, attachments=[] if attachments is None else attachments))
+            sender_name=sender_name, reply_to=reply_to, context=context, attachments=[] if attachments is None else attachments))
 
     async def submit_message(self, inbound, on_input=None, on_reply=None):
         if not isinstance(inbound, InboundMessage):
@@ -247,7 +301,7 @@ class Application:
             if schedule is not None:
                 route = schedule.get('route')
                 channel = self._bound_channel(route['channel'], route['scope']) if route else None
-                processor = Processor(self.agent, self.store, sanitize_errors=True,
+                processor = Processor(self.agent, self.store, sanitize_errors=True, app_context=self.context,
                     channel_lookup=lambda name: channel if route and name == route['channel'] else None)
                 processor.set_delivery_target(route)
                 return await processor.handle_recorded_message(message, isolated=True)
@@ -261,7 +315,7 @@ class Application:
                         'message_id': inbound.message_id, 'accepted': True,
                         **({'schedule': schedule} if schedule is not None else {})}
             event = UserUtterEvent(event_id=input_event_id(inbound.message_id),
-                                   text=inbound.content, metadata=metadata, attachments=inbound.attachments)
+                                   text=inbound.content, metadata=metadata, attachments=inbound.attachments, context=inbound.context)
             committed = await self.store.append_conversation_event(inbound.session_key, event, agent=self.agent)
             if on_input is not None:
                 try:
@@ -286,6 +340,7 @@ class Application:
             message_id=metadata['message_id'], conversation_type=metadata.get('mode', 'direct'),
             mentioned=metadata.get('mentioned', False), sender_name=metadata.get('sender_name'),
             reply_to=metadata.get('reply_to'),
+            context=event['payload'].get('context'),
             attachments=event['payload'].get('attachments', []))
 
     async def _recover_session(self, session_id, exclude=None):
@@ -304,16 +359,16 @@ class Application:
                 return
             after = (session_id, events[-1]['sequence'])
 
-    async def _recover_unstarted(self):
+    async def _recover_unstarted(self, *, session_id=None):
         """One bounded startup sweep. Started runs always require reconciliation."""
-        import logging
         from cota.runtime.pi_runtime import RunInProgress
         if (getattr(self.agent, 'dialogue', None) or {}).get('mode', 'direct') != 'direct':
             return
         after = None
         try:
             while self.accepting_messages:
-                events = await self.store.unstarted_inputs(after=after, limit=min(100, self.runner.max_pending))
+                events = await self.store.unstarted_inputs(session_id=session_id, after=after,
+                                                           limit=min(100, self.runner.max_pending))
                 if not events:
                     return
                 for event in events:
@@ -361,7 +416,7 @@ class Application:
 
     def _processor(self, inbound, on_input=None, on_reply=None, *, scope=None):
         channel = self._bound_channel(inbound.channel, scope)
-        processor = Processor(self.agent, self.store, self.runner.message_bus, sanitize_errors=True,
+        processor = Processor(self.agent, self.store, self.runner.message_bus, sanitize_errors=True, app_context=self.context,
                               channel_lookup=lambda name: channel if name == inbound.channel else None)
         if getattr(channel, 'supports_streaming', False):
             async def stream(frame):

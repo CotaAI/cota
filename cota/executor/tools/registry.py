@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'query_knowledge'}
 # send_files remains a reserved policy name for existing deployments.
-RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule', 'send_message', 'send_files'}
+RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule', 'send_message', 'send_files', 'get_app_context'}
 
 
 # =============================================================================

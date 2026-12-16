@@ -461,12 +461,13 @@ def create_app(agent=None, config_path=None, *, channel_config=None, authenticat
         body = request.json
         if not isinstance(body, dict):
             raise ValueError('Expected a JSON object')
-        if set(body) - {'text', 'message_id', 'mentioned', 'reply_to', 'attachments'}:
-            raise ValueError('Allowed fields: text, message_id, mentioned, reply_to, attachments; identity comes from authorization')
+        if set(body) - {'text', 'message_id', 'mentioned', 'reply_to', 'attachments', 'context'}:
+            raise ValueError('Allowed fields: text, message_id, mentioned, reply_to, attachments, context; identity comes from authorization')
         try:
             value = await service.submit(user_id, session_id, body.get('message_id'), body.get('text', ''),
                                          mentioned=body.get('mentioned', False), reply_to=body.get('reply_to'),
-                                         attachments=body.get('attachments'))
+                                         attachments=body.get('attachments'),
+                                         **({'context': body['context']} if 'context' in body else {}))
         except FileNotFoundError:
             raise SanicException('File not found in this conversation', status_code=404) from None
         except RuntimeError:

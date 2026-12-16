@@ -178,6 +178,7 @@ class BaseChannel(ABC):
         sender_name: Optional[str] = None,
         reply_to: Optional[str] = None,
         conversation_type: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
     ) -> Any:
         """处理收到的消息并推送到消息总线
 
@@ -212,11 +213,11 @@ class BaseChannel(ABC):
             session_key_override=session_key,
             message_id=message_id,
             mentioned=mentioned, sender_name=sender_name, reply_to=reply_to,
-            conversation_type=conversation_type,
+            conversation_type=conversation_type, context=context,
         )
         if self.context is not None:
             return await self.receive(msg)
-        # Low-level standalone adapters (including Shell) use the bus directly.
+        # Low-level standalone adapters use the bus directly.
         await self.bus.publish_inbound(msg)
 
     @property

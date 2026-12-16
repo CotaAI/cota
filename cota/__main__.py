@@ -10,8 +10,7 @@ from typing import Dict, Any
 import asyncio
 from cota import server
 from cota.agent import Agent
-from cota.channels import cmdline
-from cota.channels.queue import MessageBus
+from cota.application import Application
 from cota import __version__
 from cota.templates import bot_templates_dir, TEMPLATE_IGNORE
 
@@ -193,6 +192,8 @@ def _in_virtualenv():
 
 def _install_bot_dependencies(config_path):
     """Auto-install bot requirements.txt if present, using uv or pip."""
+    if os.path.isfile(os.path.join(config_path, 'pyproject.toml')):
+        return  # The project environment is managed by its owner (e.g. uv sync).
     requirements = os.path.join(config_path, 'requirements.txt')
     if not os.path.isfile(requirements):
         return
@@ -261,7 +262,7 @@ async def _start_scheduler(agent: Agent, config_path: str, *, message_bus):
     async def on_job_fire(job):
         text = job.payload.get('text', f'[Reminder] {job.name}')
         await message_bus.publish_inbound(InboundMessage(
-            channel='scheduler', sender_id=job.user_id or 'scheduler',
+            channel='cmdline', sender_id=job.user_id or 'scheduler',
             chat_id=job.session_id or 'default', session_key_override=job.session_id or None,
             content=f'[定时提醒] {text}', metadata={'source': 'scheduler', 'job_name': job.name}))
 
@@ -299,119 +300,55 @@ async def shell(args):
     configure_execution_logging(agent, args)
     is_debug = getattr(args, "debug", False)
     show_workbench = is_debug or getattr(args, 'workbench', False)
-    if getattr(agent, 'scheduler_enabled', False):
-        from cota.application import Application
-        channels = {'cmdline': {'enabled': True, 'personal_session': True}}
-        async with Application(agent, channels=channels) as app:
-            terminal = app.runner.get_channel('cmdline')
-            sys.stderr.write('终端不支持定时任务主动通知，可在本会话中查询执行记录。\n')
-            sys.stderr.flush()
-            # Scheduled work has its own sessions; expose them in the local viewer.
-            viewer = await _start_shell_debug(agent, terminal.session_key) if show_workbench else None
+    scheduled = getattr(agent, 'scheduler_enabled', False)
+    channels = {'cmdline': {'enabled': True, 'personal_session': scheduled}}
+
+    class ShellApplication(Application):
+        latest_processor = None
+
+        async def _recover_unstarted(self):
+            # Opening a terminal must not execute pending Web or platform work.
+            await super()._recover_unstarted(session_id=terminal.session_key)
+
+        def _processor(self, inbound, *args, **kwargs):
+            processor = super()._processor(inbound, *args, **kwargs)
+            if show_workbench and inbound.session_key == terminal.session_key:
+                self.latest_processor = processor
+            return processor
+
+        async def _execute(self, inbound, *args, **kwargs):
             try:
-                await terminal.wait_closed()
+                return await super()._execute(inbound, *args, **kwargs)
             finally:
-                if viewer:
-                    await viewer.close()
-        return
+                if is_debug and inbound.session_key == terminal.session_key:
+                    terminal.flush_output()
 
-    await agent.async_setup()
-
-    # ── Single agent shell ──
-    sys.stderr.write("Agent loaded. Type a message and press enter.\n")
-    sys.stderr.flush()
-
-    # Create message bus and cmdline channel
-    message_bus = MessageBus()
-
-    # Create cmdline channel
-    cmdline_channel = cmdline.Cmdline(
-        config={},
-        bus=message_bus,
-        debug=is_debug,
-    )
-    cmdline_channel.files = getattr(agent, 'files', None)
-
-    # Local observation only: no Runtime hooks or extra persistence path.
-    latest_processor = None
-    debug_viewer = None
-    if show_workbench:
-        debug_viewer = await _start_shell_debug(agent, cmdline_channel.session_key,
-                                                lambda: getattr(latest_processor, 'dst', None))
-
-    # Set up message handler for processing incoming messages
-    async def handle_inbound(inbound_msg):
-        nonlocal latest_processor
-        processor = agent.create_processor(message_bus=message_bus)
-        if (getattr(cmdline_channel, 'supports_streaming', False) and
-                inbound_msg.session_key == cmdline_channel.session_key):
-            async def stream(frame):
-                if frame.get('session_id') == inbound_msg.session_key:
-                    await cmdline_channel.send_stream(inbound_msg.session_key, frame)
-            processor.set_stream_callback(stream)
-        if show_workbench and inbound_msg.session_key == cmdline_channel.session_key:
-            latest_processor = processor
-        try:
-            await processor.handle_inbound_message(inbound_msg)
-        except Exception as e:
-            logger.error(f"Error processing message: {e}")
-        finally:
-            if is_debug:
-                cmdline_channel.flush_output()
-
-    # Start a task to consume inbound messages from message bus
-    async def consume_inbound():
-        while True:
-            try:
-                inbound_msg = await message_bus.consume_inbound()
-                if inbound_msg:
-                    await handle_inbound(inbound_msg)
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"Error consuming inbound message: {e}")
-
-    # Start a task to consume outbound messages and display via cmdline
-    async def consume_outbound():
-        while True:
-            try:
-                outbound_msg = await message_bus.consume_outbound(timeout=1.0)
-                if outbound_msg is None:
-                    break
-                await cmdline_channel.send(outbound_msg)
-            except asyncio.TimeoutError:
-                continue
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"Error consuming outbound message: {e}")
-
-    # Start scheduler service, passing the channel for output visibility
-    scheduler_service = None
-    consumers = []
+    app = ShellApplication(agent, channels=channels)
+    viewer = reminders = None
     try:
-        scheduler_service = await _start_scheduler(agent, config_path, message_bus=message_bus)
-        await cmdline_channel.start()
-        # Start message consumers
-        consumers = [asyncio.create_task(consume_inbound()), asyncio.create_task(consume_outbound())]
-
+        terminal = app.prepare_channels().channels['cmdline']
+        if show_workbench:
+            viewer = await _start_shell_debug(agent, terminal.session_key,
+                                             lambda: getattr(app.latest_processor, 'dst', None))
+        await app.start()
+        if scheduled:
+            sys.stderr.write('终端不支持定时任务主动通知，可在本会话中查询执行记录。\n')
+        else:
+            reminders = await _start_scheduler(agent, config_path, message_bus=app.runner.message_bus)
         sys.stderr.write("Cmdline channel started. Type /stop to exit.\n")
         sys.stderr.flush()
-        await cmdline_channel.wait_closed()
-    finally:
-        for task in consumers:
-            task.cancel()
-        await asyncio.gather(*consumers, return_exceptions=True)
         try:
-            await cmdline_channel.stop()
-            if scheduler_service:
-                await scheduler_service.stop()
+            await terminal.wait_closed()
         finally:
-            try:
-                if debug_viewer:
-                    await debug_viewer.close()
-            finally:
-                await agent.cleanup()
+            if reminders:
+                await reminders.stop()
+    finally:
+        try:
+            await app.close()
+        finally:
+            if viewer:
+                await viewer.close()
+
 
 def init(args):
     # Define the directory and files to be created

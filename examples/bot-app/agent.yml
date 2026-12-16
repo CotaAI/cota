@@ -1,0 +1,9 @@
+system:
+  name: Application Status
+  description: 你是运行状态助手。用户询问当前应用运行时长时，请读取实时状态，用简洁的中文回答。
+
+environment:
+  type: none
+
+tools:
+  allow: [get_app_context]

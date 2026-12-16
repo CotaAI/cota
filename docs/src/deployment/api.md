@@ -165,7 +165,7 @@ curl -i -X POST 'http://127.0.0.1:5005/api/conversations/your-session-id/message
 
 `202 Accepted` 表示输入已保存并被接收，不表示模型已经完成或用户已读。响应头 `Location` 指向现有的 submissions 状态接口；带同一 Bearer 凭据查询它，再通过 messages 接口取得回复。重复提交同一 ID、相同内容时仍返回 202，`duplicate` 为 true，状态可能已经是 completed，不重新执行模型。不同内容使用同一 ID 返回 409。
 
-请求体只允许 `text`、`message_id`、`mentioned`、`reply_to`。`text` 必填且为 1–32768 字符的非空文本；HTTP 请求体上限 256 KiB。`message_id` 省略或 null 时自动生成。群聊可用 `mentioned: true` 明确 @ Bot，`reply_to` 为引用消息 ID；普通群消息可能仅返回 recorded，是否触发执行由已有群聊策略决定。不能在正文里传入身份或覆盖 session_id。
+请求体只允许 `text`、`message_id`、`mentioned`、`reply_to`、`attachments` 和 `context`。没有附件时须提交 1–32768 字符的非空文本。HTTP 请求体上限 256 KiB。`message_id` 省略或 null 时自动生成。群聊可用 `mentioned: true` 明确 @ Bot，`reply_to` 为引用消息 ID；普通群消息可能仅返回 recorded，是否触发执行由已有群聊策略决定。不能在正文里传入身份或覆盖 session_id。
 
 提交后 HTTP 客户端断线不会取消已接收的执行。HTTP 和 WebSocket 共用去重与消息广播，因此可以 HTTP 发送、WebSocket 接收，也可以完全用 HTTP 查询历史。请求结果丢失时使用原 message_id 重试；不要重新生成 ID。队列满、进程重启等恢复边界与前述 WebSocket 契约相同。
 
@@ -210,6 +210,8 @@ HTTP 错误统一返回 JSON，`error` 为稳定代码；部分输入错误附�
 ```json
 {"type":"send","message_id":"client-id","text":"你好"}
 ```
+
+HTTP 与 WebSocket 都可以随消息提交 [页面 Context](../development/bot-app.md)，重试时使用相同的快照。
 
 身份在 resume 绑定，send 不允许携带 user_id、sender_id。默认向初始会话发送；也可携带已订阅会话的 session_id。提交回执包含实际使用的 message_id，状态可能为 queued/recorded/running/completed/limited/failed/interrupted。队列满返回 busy，可稍后使用原 ID 重试。
 

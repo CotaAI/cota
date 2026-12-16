@@ -27,6 +27,8 @@ asyncio.run(main())
 
 源码中的可运行示例：`python scripts/application_example.py --config ./bots/weather --text "你好"`。先填写该 Bot 的 endpoints.yml；重复测试时可传 --message-id 检查输入去重。
 
+Bot 自带业务代码时，可用 [应用入口与 Context](../development/bot-app.md) 注册服务、释放资源并按需提供实时状态。
+
 ## 责任与 ID
 
 调用 Application 前，外围应用完成登录验证和会话访问授权。Application 是受信任的服务端接口，不能直接接受浏览器自行声明的身份。
@@ -44,7 +46,7 @@ asyncio.run(main())
 
 - `await app.start()` / `await app.close()`：管理 Runner、Channel 和 Agent 资源；也可使用异步上下文管理器。关闭后不能重启同一实例。
 - `app.prepare_channels()`：同步创建并验证适配器，不启动 I/O；高级嵌入可在自己的 Sanic listener 启动前调用返回值的 `mount_http(sanic_app)`。`cota run` 自动完成准备、挂载和生命周期管理。
-- `await app.submit(user_id=..., session_id=..., text=..., message_id=None)`：先保存 user_utter，再返回 Submission；不等待模型完成。
+- `await app.submit(user_id=..., session_id=..., text=..., message_id=None, context=None)`：先保存 user_utter，再返回 Submission；不等待模型完成。
 - `submission.message_id`：实际输入 ID；`duplicate` 表示已存在同 ID 的接收记录。
 - `await submission.wait()`：返回 `receipt` 和本次输入及其运行产生的聊天消息；不会混入后续轮次。取消等待不取消执行。
 - `await app.receipt(session_id, message_id)`：查询当前/已有输入状态，不存在则返回 None。

@@ -1,0 +1,11 @@
+base_store:
+  type: sql
+  dialect: sqlite
+  db: workspace/sessions.db
+
+llms:
+  default:
+    type: openai
+    key: ""
+    apibase: ""
+    model: ""

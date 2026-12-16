@@ -227,6 +227,9 @@ async def evaluate(config, *, output=None, cases=None, repeat=1, case_ids=None,
                    timeout=300, judge_timeout=120, debug=False, progress=None):
     progress = Progress(progress)
     root = Path(config).resolve()
+    if (root / 'app/main.py').is_file():
+        import logging
+        logging.getLogger(__name__).warning('Evaluation skips app/main.py and its Context providers')
     case_source = Path(cases).resolve() if cases else root / 'policy/eval'
     definitions = load_cases(case_source)
     if case_ids:

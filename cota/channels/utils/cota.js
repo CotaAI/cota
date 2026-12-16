@@ -208,15 +208,20 @@ class CotaClient {
     // Existing guest sessions may still have string-valued pending messages.
     const data = typeof pending === 'string' ? {text: pending} : pending;
     const frame = {type: 'send', message_id, text: data.text};
-    for (const key of ['mentioned', 'reply_to', 'attachments'])
+    for (const key of ['mentioned', 'reply_to', 'attachments', 'context'])
       if (Object.hasOwn(data, key)) frame[key] = data[key];
     socket.send(JSON.stringify(frame));
   }
   async chat(text, message_id = crypto.randomUUID(), options = {}) {
-    await this.ready;
     if (options === null || typeof options !== 'object' || Array.isArray(options))
       throw new TypeError('chat options must be an object');
     const pending = {text};
+    if (Object.hasOwn(options, 'context')) {
+      const encoded = JSON.stringify(options.context);
+      if (!encoded?.startsWith('{') || new TextEncoder().encode(encoded).length > 8192)
+        throw new TypeError('context must be a JSON object of at most 8192 bytes');
+      pending.context = JSON.parse(encoded);
+    }
     if (Object.hasOwn(options, 'attachments')) {
       if (!Array.isArray(options.attachments) || options.attachments.length > 8 ||
           options.attachments.some(id => typeof id !== 'string' || !/^f_[0-9a-f]{32}$/.test(id)) ||
@@ -235,6 +240,7 @@ class CotaClient {
     }
     if (typeof text !== 'string' || !text.trim() && !pending.attachments?.length) return;
     if (text.length > 32768) throw new Error('Message exceeds 32768 characters');
+    await this.ready;
     if (!Object.hasOwn(this.state.pending, message_id) && Object.keys(this.state.pending).length >= this.maxPending)
       throw new Error('Too many unsent messages; wait for delivery before sending more');
     Object.defineProperty(this.state.pending, message_id, {value: Object.keys(pending).length === 1 ? text : pending,

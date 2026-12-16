@@ -364,7 +364,8 @@ class WebSocketTransport:
                         raise ValueError('Subscribe to the conversation before sending')
                     receipt = await self.service.submit(user_id, target, frame.get('message_id'), frame.get('text', ''),
                                                         mentioned=frame.get('mentioned', False), reply_to=frame.get('reply_to'),
-                                                        attachments=frame.get('attachments'))
+                                                        attachments=frame.get('attachments'),
+                                                        **({'context': frame['context']} if 'context' in frame else {}))
                     connection.queue.put_nowait({'type': 'receipt', **receipt})
                 except PermissionError:
                     raise
