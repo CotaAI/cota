@@ -1,0 +1,18 @@
+policies:
+  - name: clarify-then-continue
+    steps:
+      - user: 我想做个计划，可以帮我吗？
+      - bot:
+          reply-review:
+            - 询问计划的目标，没有擅自决定主题。
+      - user: 要在三天内完成一篇发言稿。
+      - bot:
+          reply-review:
+            - 根据三天期限安排具体步骤。
+            - 没有重复追问已说明的目标或期限。
+  - name: cancel
+    steps:
+      - user: 计划不用做了，只告诉我今天怎么放松一下。
+      - bot:
+          reply-review:
+            - 给出放松建议，没有继续追问计划。

@@ -109,25 +109,23 @@ async def smoke_examples(root):
             agent.user_memory._engine.dispose()
 
 
-def smoke_training(root):
-    """The installed CLI trains a portable local index without network or Pi."""
-    import yaml
-    from cota.policy import load_policy, PolicyContext
-    bot = root / 'cota_projects' / 'weather'
-    config_path = bot / 'agent.yml'
-    config = yaml.safe_load(config_path.read_text())
-    config['policy'] = {'type': 'bm25', 'max_policies': 4, 'options': {'top_k': 8}}
-    config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
-    cli = Path(sys.executable).parent / 'cota'
-    for extra in ([], ['--check']):
-        subprocess.run([str(cli), 'train', '--config', str(bot), *extra],
-                       cwd=root, check=True, stdout=subprocess.DEVNULL)
-    policy = load_policy(bot, config['policy'])
-    guidance = asyncio.run(policy.guidance(PolicyContext(
-        'offline-training', observations=({'role': 'user', 'text': '北京天气查询', 'event_id': 'u1'},),
-        available_skills=('weather',))))
-    assert guidance['policies'] and guidance['method'] == 'BM25Policy'
-    assert (bot / 'models' / 'policy.json').is_file()
+def smoke_authoring(root, cli):
+    """Verify the installed Skill, template generation and offline Policy retrieval."""
+    from cota.policy import PolicyIndex
+    from cota.templates import builder_dir
+
+    source = builder_dir()
+    assert 'site-packages' in str(source)
+    subprocess.run([str(cli), 'skill', 'install', '--dest', str(root / 'skills')], cwd=root, check=True)
+    installed = root / 'skills' / source.name
+    assert (installed / 'SKILL.md').read_bytes() == (source / 'SKILL.md').read_bytes()
+    for template in ('conversation', 'task', 'application'):
+        subprocess.run([str(cli), 'init', template, '--template', template, '--delegate', 'review'],
+                       cwd=root, check=True)
+        assert (root / template / '.gitignore').is_file()
+        subprocess.run([str(cli), 'check'], cwd=root / template, check=True)
+    index = PolicyIndex.build(root / 'conversation/policy')
+    assert index.search('制定计划')[1] > 0
 
 
 def main():
@@ -173,8 +171,8 @@ def main():
         setup()  # In a release this is a read-only check, even without --check.
         asyncio.run(smoke())
         asyncio.run(smoke_examples(root))
-        smoke_training(root)
-    print('Installed wheel: CLI, Policy training, weather Bot template and real Pi tool loop passed without system Node/npm or network.')
+        smoke_authoring(root, cli)
+    print('Installed wheel: CLI, Bot Builder, Policy retrieval, weather Bot template and real Pi tool loop passed without system Node/npm or network.')
 
 
 if __name__ == '__main__':

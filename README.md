@@ -7,6 +7,7 @@
 
 <p>
   <a href="#快速开始">开始第一个 Bot</a> ·
+  <a href="docs/src/tutorial/bot-builder.md">用 Codex 创建 Bot</a> ·
   <a href="https://cotaai.github.io/cota/">项目主页</a> ·
   <a href="docs/src/introduction.md">使用文档</a> ·
   <a href="bots/weather/README.md">weather 示例</a>
@@ -30,6 +31,21 @@
 - **把成果交付出去。**维护一个聊天服务，或把角色、能力、规则、配置和验证案例放进 Bot 文件夹交付。
 
 Cota 面向懂业务、愿意编辑 YAML / Markdown 并维护运行环境的开发者。个人助手、客服和群聊助手是它的使用场景；**完整的 Bot 是交付单位**。
+
+## 用 Codex 创建自己的 Bot
+
+[官方开发 Skill](skills/building-cota-bots/SKILL.md) 随 Cota 分发。安装支持该功能的版本后，运行 `cota skill install` 并重启 Codex。你可以直接描述要交付的应用。
+
+> 使用 $building-cota-bots 创建一个设备助手，能查询当前页面所选设备的状态。先用本地数据验证用户隔离，给出运行和验收步骤。
+
+也可以直接从通用模板开始。下例生成一个带专业复核子 Bot 的应用项目，离线检查不需要模型密钥。
+
+```bash
+cota init my-bot --template application --delegate review
+cota check --config my-bot
+```
+
+[创建与验收指南](docs/src/tutorial/bot-builder.md) 介绍对话、文件任务和应用三种模板。生成的 Bot 可以独立运行和分享。
 
 ## 快速开始
 

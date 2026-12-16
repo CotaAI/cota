@@ -109,6 +109,9 @@ class PolicyIndex:
         logger.info('Policy index built: %d cases from %s', len(catalog.policies), policy_dir)
         return cls(manifest, catalog, bm25)
 
+    def validate_skills(self, names):
+        self._catalog.validate_skills(names)
+
     def search(self, query, top_k=None):
         """Returns (formatted_text, hit_count)."""
         k = top_k or self.manifest.top_k

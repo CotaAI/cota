@@ -15,7 +15,7 @@ from cota.processor import Processor
 from cota.store import Store
 from cota.llm import LLM
 from cota.config import validate_bot_config
-from cota.delegation import DelegatedBotTool, discover_delegates
+from cota.delegation import DelegatedBotTool, discover_delegates, validate_delegation
 from cota.knowledge import KnowledgeSource
 from cota.policy.index import PolicyIndex
 from cota.policy.tool import PolicyTool
@@ -105,11 +105,7 @@ class Agent:
         deploy = agent_config.get('deploy', DEFAULT_DEPLOY)
         environment = ExecutionEnvironment.for_deployment(deploy, agent_config.get('environment', {}), base_path=path)
         delegates = discover_delegates(path)
-        if delegate_of is not None:
-            if delegates or dialogue.get('mode', 'direct') != 'direct' or dialogue.get('use_proxy_user'):
-                raise ValueError('A delegated Bot must use direct dialogue without proxying or further delegates')
-            if delegate_of == 'service' and environment.type != 'none':
-                raise ValueError('A service Bot cannot delegate to an unrestricted machine environment')
+        validate_delegation(delegate_of, delegates, dialogue, environment.type)
 
         # Skill-based business cases
         policy_dir = os.path.join(path, 'policy')

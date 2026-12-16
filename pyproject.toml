@@ -74,11 +74,11 @@ exclude = [
 path = "hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["/cota", "/bots", "/scripts", "/hatch_build.py", "/pyproject.toml", "/README.md", "/LICENSE"]
+include = ["/cota", "/bots", "/skills/building-cota-bots", "/scripts", "/hatch_build.py", "/pyproject.toml", "/README.md", "/LICENSE"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "cota/runtime/pi/worker.test.mjs" = "cota/runtime/pi/worker.test.mjs"
-"cota/runtime/pi/http.test.mjs" = "cota/runtime/pi/http.test.mjs"
+"cota/runtime/pi/web-fetch.test.mjs" = "cota/runtime/pi/web-fetch.test.mjs"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

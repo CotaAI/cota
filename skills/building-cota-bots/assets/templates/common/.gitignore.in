@@ -1,0 +1,12 @@
+endpoints.yml
+.env
+.env.*
+.cota/
+.venv/
+__pycache__/
+workspace/
+evaluations/
+*.log
+*.db*
+*.sqlite*
+scheduler_jobs.json

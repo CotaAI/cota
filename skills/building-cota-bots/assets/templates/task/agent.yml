@@ -1,0 +1,20 @@
+deploy: personal
+system:
+  name: 文件任务助手
+  description: 根据用户提供的内容整理 Markdown 文档，验证后交付文件。
+environment:
+  type: machine
+  workspace: workspace
+dialogue:
+  runtime: pi
+  llm: default
+  max_tokens: 3000
+  max_iterations: 25
+  run_timeout_seconds: 600
+  prompt: |
+    {{task_description}}
+    需要文件时先阅读 deliver，再按要求整理文档。仅回答问题时直接回复。
+    只在工作区生成文件。按工具实际声明的限制使用 send_message 的 paths 交付已验证的文件。
+    尊重取消和修正。交付失败或渠道不支持时说明已完成的部分和剩余工作，不编造下载链接。
+tools:
+  allow: [send_message]

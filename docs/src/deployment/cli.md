@@ -3,6 +3,9 @@
 ```bash
 cota --version
 cota --help
+cota skill --help
+cota init --help
+cota check --help
 cota run --help
 cota shell --help
 cota workbench --help
@@ -10,10 +13,21 @@ cota annotate --help
 cota eval --help
 ```
 
+## skill
+
+`cota skill path` 输出当前安装版本的官方开发 Skill 路径。`cota skill install` 将它复制到 Codex 的 skills 目录。可传 `--dest .agents/skills` 指定父目录。遇到同名目录会停止，详见[安装与更新](../tutorial/bot-builder.md)。
+
 ## init
 
-`cota init` 在当前目录创建 cota_projects/weather，跳过已存在的 Bot。
-它复制模板，不启动模型；过滤 workspace、数据库、日志、`.cota` 等运行状态，不自动升级旧模板。
+`cota init` 复制官方示例到 cota_projects/weather 和 cota_projects/picture-book，跳过已存在的 Bot。过滤 workspace、数据库、日志、.cota 等运行状态。
+
+`cota init DIR [--template conversation|task|application] [--delegate NAME ...]` 创建一个新 Bot，要求目标目录不存在。默认 conversation。task 启用可操作宿主机的 machine。每个子 Bot 用单独的 `--delegate NAME`，名称以英文字母开头，仅允许英文字母、数字、下划线和连字符，最多 64 个字符。生成独立的配置和空白端点示例。
+
+## check
+
+`cota check [--config DIR] [--strict]` 默认检查当前目录。遇到结构错误时以非零状态退出。尚未填写的模型字段会产生警告，默认允许检查空模板，`--strict` 下有警告就会失败。
+
+检查范围包括主要 YAML 配置、对话模型引用、Pi 可见 Skill 与 Policy 引用、验证集结构、知识库声明、应用 Python 语法和 setup 声明、子 Bot 和工具策略。存在 skills/ 时通过 Cota 自带的 Pi 发现目录。检查不会调用模型、执行应用或业务脚本、安装依赖或创建数据库。动态注册的工具、实际权限、依赖可用性、外部服务和交付效果仍需运行验证。
 
 ## shell / run
 

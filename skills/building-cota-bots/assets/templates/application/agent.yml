@@ -1,0 +1,15 @@
+system:
+  name: 应用助手
+  description: 根据当前应用提供的实时数据回答用户的问题。
+environment:
+  type: none
+dialogue:
+  runtime: pi
+  llm: default
+  max_tokens: 1500
+  prompt: |
+    {{task_description}}
+    用户询问运行状态时，通过 get_app_context 读取当前数据，说明观测时间。
+    取不到数据时明确说明，不能沿用历史结果冒充最新状态。
+tools:
+  allow: [get_app_context]

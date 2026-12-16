@@ -7,6 +7,7 @@
 - [环境准备](installation/env.md)
 - [安装 Cota](installation/install.md)
 - [快速开始](tutorial/quick_start.md)
+- [用 Codex 创建 Bot](tutorial/bot-builder.md)
 - [天气业务实践](tutorial/best_practices/practice_1.md)
 - [示例 Bot 验证](tutorial/best_practices/practice_2.md)
 

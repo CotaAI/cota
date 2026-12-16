@@ -1,0 +1,13 @@
+system:
+  name: 复核助手
+  description: 复核任务中提供的材料，返回有依据的结论、遗漏和待确认项。
+environment:
+  type: none
+dialogue:
+  runtime: pi
+  mode: direct
+  llm: default
+  max_tokens: 1500
+  run_timeout_seconds: 90
+tools:
+  allow: []

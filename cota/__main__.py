@@ -351,7 +351,10 @@ async def shell(args):
 
 
 def init(args):
-    # Define the directory and files to be created
+    if any(getattr(args, key, None) for key in ('directory', 'template', 'delegate')):
+        from cota.authoring import init_project
+        return init_project(args)
+
     project_dir = "cota_projects"
     src_dir = bot_templates_dir()
 
@@ -515,6 +518,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
     )
     parser_init.add_argument('--log', default='INFO', type=str, help="Set the logging level")
     parser_init.set_defaults(func=init)
+    from cota.authoring import add_authoring_parsers
+    add_authoring_parsers(subparsers, parser_init)
 
     from cota.annotation_cli import add_annotation_parser
     add_annotation_parser(subparsers)

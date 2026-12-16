@@ -13,6 +13,7 @@ on:
     paths:
       - 'cota/**'
       - 'bots/**'
+      - 'skills/building-cota-bots/**'
       - 'scripts/**'
       - 'pyproject.toml'
       - 'hatch_build.py'
@@ -59,7 +60,7 @@ jobs:
         run: |
           uv venv "$RUNNER_TEMP/cota-install"
           uv pip install --python "$RUNNER_TEMP/cota-install" dist/*.whl
-          "$RUNNER_TEMP/cota-install/bin/python" -m pip check
+          uv pip check --python "$RUNNER_TEMP/cota-install/bin/python"
           cp scripts/smoke_installed.py "$RUNNER_TEMP/cota-smoke.py"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/cota-install/bin/python" cota-smoke.py

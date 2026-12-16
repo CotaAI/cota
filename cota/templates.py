@@ -12,10 +12,21 @@ TEMPLATE_IGNORE = shutil.ignore_patterns(
 )
 
 
+BUILDER = 'skills/building-cota-bots'
+
+
 def bot_templates_dir() -> Path:
+    return _resource_dir('bots', 'Bot templates')
+
+
+def builder_dir() -> Path:
+    return _resource_dir(BUILDER, 'Cota Bot Builder')
+
+
+def _resource_dir(relative, label) -> Path:
     """Resolve installed resources or a verified checkout, never the current directory."""
     package = Path(__file__).resolve().parent
-    bundled = package / '_templates' / 'bots'
+    bundled = package / '_templates' / relative
     if bundled.is_dir():
         return bundled
     project = package.parent
@@ -24,12 +35,12 @@ def bot_templates_dir() -> Path:
         config = tomllib.loads(metadata.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         config = {}
-    source = project / 'bots'
+    source = project / relative
     if config.get('project', {}).get('name') == 'cota' and source.is_dir():
         return source
     raise FileNotFoundError(
-        'Bot templates are missing. Reinstall the Cota release wheel, or restore '
-        'the bots/ directory in your source checkout.'
+        f'Missing {label}. Reinstall the Cota release wheel, or restore '
+        f'the {relative}/ directory in your source checkout.'
     )
 
 

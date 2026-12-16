@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cota Bot Builder"
+  short_description: "Create, verify, and share runnable Cota Bots"
+  default_prompt: "Use $building-cota-bots to build and verify a Cota Bot from my requirements."

@@ -24,6 +24,14 @@ Node.js 至少 22.19，固定版本见 `.node-version`。统一入口依次检�
 
 `tests/test_picture_book_production.py` 和 `tests/test_picture_book_convergence.py` 用真实项目文件、独立 CLI 进程与受控 HTTPX 响应验证“首次生成＋两次修订”、跨文件名/会话的次数连续性、结果未知时停止、固定审阅标准、同图复用及证据完整性。真实 Pi 集成用例还验证受限命令按普通 `tool_result` 返回后，后续视觉审阅、PDF 制作和审阅稿附件仍能继续。约束属于绘本配套程序；测试不会向 Cota Runtime 加入绘本状态，也不调用真实付费模型。新项目使用稳定 `--asset`；旧日志缺少对象标识时显式列为未归属，不根据文件名猜测预算。
 
+## 官方开发 Skill 的维护约定
+
+`skills/building-cota-bots/` 是 Cota 核心交付物。Skill 的 assets/templates 是 CLI 创建 Bot 的唯一模板来源。修改 CLI、配置、Pi 的 Skill 可见性、工具、委派、评测、应用生命周期或 Context 契约时，在同一个变更中核对并同步受影响的模板、references、使用文档和回归测试。新增模板不应引入运行时类型或业务依赖。
+
+- `python -m pytest -q tests/test_bot_builder.py` 验证 Skill 元数据、链接、复制保护、三种模板、文件校验和父子 Bot 的真实 Pi 调用。默认源码 CI 包含这些测试。
+- 发布 CI 从源码包构建 wheel。`scripts/smoke_installed.py` 在仓库外、禁用网络并隐藏系统 Node 时，从安装包复制 Skill，创建并检查模板和子 Bot，验证 Policy 检索。
+- 调整 Skill 引导时，用全新工作目录分别提出多轮问答、文件交付、实时应用与专业委派需求。检查是否选用最少权限、替换示范内容、完成失败分支测试、明确未验证项。自动测试覆盖项目契约，生成质量需用 Codex 实测。
+
 ## 修改时选取测试
 
 ```bash

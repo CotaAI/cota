@@ -28,6 +28,19 @@ class DelegateSpec:
     reference: Path | None
 
 
+def validate_delegation(delegate_of, delegates, dialogue, environment_type):
+    if delegate_of is not None:
+        if delegates or dialogue.get('mode', 'direct') != 'direct' or dialogue.get('use_proxy_user'):
+            raise ValueError('A delegated Bot must use direct dialogue without proxying or further delegates')
+        if delegate_of == 'service' and environment_type != 'none':
+            raise ValueError('A service Bot cannot delegate to an unrestricted machine environment')
+
+
+def validate_delegate_name(name):
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', name):
+        raise ValueError('tool names must start with a letter and contain up to 64 ASCII letters, digits, _ or -')
+
+
 def discover_delegates(base):
     """Read tool metadata without opening the specialists' runtime resources."""
     base = Path(base).resolve()
@@ -50,8 +63,10 @@ def discover_delegates(base):
             name, path, reference = entry.stem, (entry.parent / data['path']).resolve(), entry
         else:
             continue
-        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', name):
-            raise ValueError(f'{entry}: tool names must start with a letter and contain up to 64 ASCII characters')
+        try:
+            validate_delegate_name(name)
+        except ValueError as exc:
+            raise ValueError(f'{entry}: {exc}') from exc
         if path == base:
             raise ValueError(f'{entry} cannot target its own Bot')
         manifest = path / 'agent.yml'
