@@ -16,6 +16,7 @@ from cota.agent import Agent
 from cota.delegation import discover_delegates
 from cota.knowledge import KnowledgeSource
 from cota.llm import LLM
+from cota.yaml_io import read_yaml
 from cota.message import Message
 from cota.templates import TEMPLATE_IGNORE
 from cota.retrieval.chunker import parse_frontmatter
@@ -25,7 +26,7 @@ from .judge import JUDGE_VERSION, judge_turn
 from .provenance import source_identity
 from .metrics import summary
 from .progress import Progress
-from .schema import SCHEMA_VERSION, digest, load_cases, read_yaml, suite_identity
+from .schema import SCHEMA_VERSION, digest, load_cases, suite_identity
 
 
 def now():
@@ -143,16 +144,6 @@ def prepare_copy(root, target, case_source):
     return identity
 
 
-async def close_agent(agent):
-    try:
-        await agent.cleanup()
-    finally:
-        for owner, attribute in ((agent.store, 'engine'), (agent.user_memory, '_engine')):
-            engine = getattr(owner, attribute, None)
-            if engine is not None:
-                engine.dispose()
-
-
 def new_result(bot, judge):
     return {'schema_version': SCHEMA_VERSION, 'run_id': uuid4().hex, 'created_at': now(),
             'status': 'running', 'bot': bot, 'judge': judge, 'engine': source_identity(), 'cases': []}
@@ -220,7 +211,7 @@ async def execute_case(bot, case, model, output, index, *, timeout, judge_timeou
         pending['execution'] = {'status': 'error', 'error_type': type(error).__name__}
     finally:
         if agent is not None:
-            await close_agent(agent)
+            await agent.cleanup()
 
 
 async def evaluate(config, *, output=None, cases=None, repeat=1, case_ids=None,

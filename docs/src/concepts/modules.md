@@ -5,7 +5,9 @@
 | 模块 / 类 | 主要代码 | 职责与边界 |
 | --- | --- | --- |
 | CLI | `cota/__main__.py`、`cota/cli/` | `main.py` 注册和分发命令，`init.py`、`shell.py`、`run.py` 分别负责初始化、交互终端和服务启动 |
-| Agent | `cota/agent.py`、`config.py` | 加载 Bot 配置、检索索引，持有模型、工具、Store 和用户记忆；不等同于 Pi Agent |
+| BotDefinition | `cota/bot_loader.py`、`cota/config.py`、`cota/endpoints.py`、`cota/yaml_io.py` | 为离线检查和运行时统一解析配置、路径、权限和本地资源 |
+| Bot 检查 | `cota/bot_check.py` | 在共享定义上检查 Skill 引用、评测数据、应用入口和子 Bot |
+| Agent | `cota/agent.py` | 绑定模型、工具、Store 和用户记忆，管理运行资源的初始化与关闭 |
 | Application | `cota/application.py` | 管理应用生命周期，校验输入，协调单聊、群聊和定时任务 |
 | BotScheduler / ScheduledRuns | `cota/executor/scheduler/backend.py`、`application.py`、`tool.py` | 接收对话中的任务指令，持久化每次触发，通过 Application 提交独立会话并核对回执 |
 | SchedulerService | `cota/executor/scheduler/service.py`、`store.py`、`timing.py` | 管理独立的 Python 回调和本地预检查，与 BotScheduler 共用 timing.py 的时间规则 |

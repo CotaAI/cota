@@ -1,25 +1,23 @@
 """Read models shared by the built-in workbench, management HTTP API and CLI."""
 from pathlib import Path
 
-import yaml
-
 from cota.annotation_files import dialogue_worksheet
 from cota.conversation import message_record
+from cota.endpoints import store_config
 from cota.store import Store
+from cota.yaml_io import read_mapping
 
 
 def open_bot_store(config):
     """Attach to an existing Bot database without starting the Bot or running DDL."""
     path = Path(config).resolve()
-    with (path / 'endpoints.yml').open(encoding='utf-8') as file:
-        settings = dict((yaml.safe_load(file) or {}).get('base_store', {}))
-    if settings.get('type', 'memory').lower() != 'sql':
+    settings = store_config(path, read_mapping(path / 'endpoints.yml'))
+    if settings['type'] != 'sql':
         raise ValueError('独立命令需要持久化 SQL Store。内存会话请用 cota shell/run --workbench。')
-    if settings.get('dialect', 'mysql+pymysql').startswith('sqlite'):
-        database = settings.get('db', 'cota.db')
+    if settings['dialect'].startswith('sqlite'):
+        database = settings['db']
         if database == ':memory:':
             raise ValueError('独立命令不能读取 SQLite 内存库，请在 Bot 进程内打开工作台。')
-        settings['db'] = str((path / database).resolve())
         if not Path(settings['db']).is_file():
             raise ValueError(f'会话数据库不存在：{settings["db"]}')
     return Store.create(settings, existing_only=True)

@@ -10,13 +10,17 @@ from .limits import DEFAULT_TIMEOUT_SECONDS, DEFAULT_MAX_RETRIES
 logger = logging.getLogger(__name__)
 
 
+def validate_reasoning_effort(reasoning_effort):
+    if reasoning_effort is not None and reasoning_effort not in (
+            'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+        raise ValueError('endpoints.yml reasoning_effort is not a supported OpenAI effort')
+
+
 class OpenAIClient(LLMClient):
     def __init__(self, api_key: Text, base_url: Text, model: Text, thinking: Optional[Text] = None,
                  timeout_seconds=DEFAULT_TIMEOUT_SECONDS, max_retries=DEFAULT_MAX_RETRIES, *,
                  reasoning_effort=None):
-        if reasoning_effort is not None and reasoning_effort not in (
-                'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
-            raise ValueError('endpoints.yml reasoning_effort is not a supported OpenAI effort')
+        validate_reasoning_effort(reasoning_effort)
         from openai import AsyncOpenAI, DefaultAsyncHttpxClient
         self.timeout_seconds, self.max_retries = timeout_seconds, max_retries
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout_seconds,

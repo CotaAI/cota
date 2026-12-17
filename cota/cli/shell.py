@@ -99,15 +99,18 @@ async def shell(args):
     install_bot_dependencies(config_path)
 
     agent = Agent.load_from_path(path=config_path)
-    if (getattr(agent, 'dialogue', None) or {}).get('mode', 'direct') != 'direct':
+    try:
+        if (getattr(agent, 'dialogue', None) or {}).get('mode', 'direct') != 'direct':
+            raise ValueError('cota shell requires dialogue.mode=direct; use Application or a group Channel for group mode')
+        configure_execution_logging(agent, args)
+        is_debug = getattr(args, "debug", False)
+        show_workbench = is_debug or getattr(args, 'workbench', False)
+        scheduled = getattr(agent, 'scheduler_enabled', False)
+        channels = {'cmdline': {'enabled': True, 'personal_session': scheduled}}
+        app = ShellApplication(agent, channels=channels, debug=is_debug, workbench=show_workbench)
+    except BaseException:
         await agent.cleanup()
-        raise ValueError('cota shell requires dialogue.mode=direct; use Application or a group Channel for group mode')
-    configure_execution_logging(agent, args)
-    is_debug = getattr(args, "debug", False)
-    show_workbench = is_debug or getattr(args, 'workbench', False)
-    scheduled = getattr(agent, 'scheduler_enabled', False)
-    channels = {'cmdline': {'enabled': True, 'personal_session': scheduled}}
-    app = ShellApplication(agent, channels=channels, debug=is_debug, workbench=show_workbench)
+        raise
     viewer = None
     try:
         terminal = app.terminal

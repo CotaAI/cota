@@ -1,4 +1,5 @@
 """Thin async wrapper around OpenAI-compatible embedding endpoints."""
+from functools import cached_property
 import logging
 from typing import List
 
@@ -13,13 +14,19 @@ class EmbeddingClient:
     """Batch-embed texts via an OpenAI-compatible embeddings API."""
 
     def __init__(self, config):
-        from openai import AsyncOpenAI
         self._model = config['model']
         self._dimensions = config.get('dimensions')
         self._apibase = config['apibase']
-        self._client = AsyncOpenAI(
-            api_key=config['key'],
-            base_url=config['apibase'],
+        self._key = config['key']
+
+    @cached_property
+    def _client(self):
+        if self._key is None:
+            raise RuntimeError('Embedding client is closed')
+        from openai import AsyncOpenAI
+        return AsyncOpenAI(
+            api_key=self._key,
+            base_url=self._apibase,
             timeout=_TIMEOUT,
             max_retries=_MAX_RETRIES,
         )
@@ -52,4 +59,6 @@ class EmbeddingClient:
         return all_embeddings
 
     async def close(self):
-        await self._client.close()
+        self._key = None
+        if '_client' in vars(self):
+            await self._client.close()

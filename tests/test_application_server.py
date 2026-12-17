@@ -45,17 +45,18 @@ def test_access_factory_and_explicit_callbacks_are_not_ambiguous():
 
 
 def test_endpoint_channel_settings_override_agent_without_losing_defaults(tmp_path):
-    from cota.cli.run import _load_channel_config
+    from cota.agent import Agent
     (tmp_path/'agent.yml').write_text('channels:\n  web:\n    enabled: false\n  feishu:\n    enabled: true\n    allow_from: [ou_test]\n')
     (tmp_path/'endpoints.yml').write_text('channels:\n  feishu:\n    app_id: cli_test\n    app_secret: test-secret\n')
-    assert _load_channel_config(str(tmp_path)) == {
+    assert Agent.load_from_path(tmp_path).channel_config == {
         'web': {'enabled': False},
         'feishu': {'enabled': True, 'allow_from': ['ou_test'], 'app_id': 'cli_test', 'app_secret': 'test-secret'}}
 
 
 @pytest.mark.parametrize('contents', ['channels: []', 'channels:\n  feishu: true'])
 def test_invalid_channel_config_has_clear_error(tmp_path, contents):
-    from cota.cli.run import _load_channel_config
+    from cota.agent import Agent
+    (tmp_path/'agent.yml').write_text('{}')
     (tmp_path/'endpoints.yml').write_text(contents)
     with pytest.raises(ValueError, match='channels'):
-        _load_channel_config(str(tmp_path))
+        Agent.load_from_path(tmp_path)

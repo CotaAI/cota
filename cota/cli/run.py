@@ -1,9 +1,8 @@
 """Load the Bot and start the selected Sanic service."""
+import asyncio
 import logging
 import os
 import ssl
-
-import yaml
 
 from cota import server
 from cota.agent import Agent
@@ -46,34 +45,26 @@ def create_server_config(args):
     return server_config
 
 
-def _load_channel_config(config_path: str) -> dict:
-    """Deployment settings override each channel's agent.yml defaults."""
-    channels = {}
-    for filename in ('agent.yml', 'endpoints.yml'):
-        config_file = os.path.join(config_path, filename)
-        if not os.path.exists(config_file):
-            continue
-        with open(config_file, encoding='utf-8') as stream:
-            config = yaml.safe_load(stream) or {}
-        if not isinstance(config, dict) or not isinstance(config.get('channels', {}), dict):
-            raise ValueError(f'{filename}: channels must be a mapping')
-        for name, settings in config.get('channels', {}).items():
-            if not isinstance(name, str) or not isinstance(settings, dict):
-                raise ValueError(f'{filename}: channels entries must be named mappings')
-            channels[name] = {**channels.get(name, {}), **settings}
-    return channels
-
-
 def run(args):
+    server_config = create_server_config(args)
     install_bot_dependencies(args.config)
     agent = Agent.load_from_path(path=args.config)
+    try:
+        _serve(agent, args, server_config)
+    except BaseException:
+        # Factory and listener setup can fail before Application owns the Agent.
+        asyncio.run(agent.cleanup())
+        raise
+
+
+def _serve(agent, args, server_config):
     configure_execution_logging(agent, args)
     factory = server.create_app
     if getattr(args, 'chat_app', False):
         from cota.webapp import create_app
         factory = create_app
     app = factory(agent, config_path=args.config,
-                  channel_config=_load_channel_config(args.config),
+                  channel_config=agent.channel_config,
                   **({'workbench': True} if getattr(args, 'workbench', False) else {}))
     tunnel_type = getattr(args, 'tunnel', None)
     if tunnel_type:
@@ -82,4 +73,4 @@ def run(args):
         path = '/' + route.path.lstrip('/')
         methods = ', '.join(sorted(route.methods))
         logger.debug('%s %s %s', f'{path:50s}', f'{methods:30s}', route.name)
-    app.run(**create_server_config(args))
+    app.run(**server_config)

@@ -1,31 +1,22 @@
-"""Agent — the top-level configuration and resource holder.
-
-Loads agent.yml, initializes LLMs, ToolRegistry, Pi Skill resource paths, Policy,
-Knowledge, and Store. Provides a Processor for message handling.
-"""
-
-import os
-import logging
+"""Agent owns Bot runtime resources. BotDefinition resolves configuration offline."""
 import asyncio
+from contextlib import ExitStack
+from functools import cached_property
+import logging
+import os
+from pathlib import Path
 from typing import Text, Optional, Dict
 
-import yaml
-
-from cota.processor import Processor
-from cota.store import Store
-from cota.llm import LLM
-from cota.config import validate_bot_config
-from cota.delegation import DelegatedBotTool, discover_delegates, validate_delegation
-from cota.knowledge import KnowledgeSource
-from cota.policy.index import PolicyIndex
-from cota.policy.tool import PolicyTool
-from cota.retrieval.embedding import EmbeddingClient
-
+from cota.bot_loader import BotDefinition
+from cota.config import resolve_agent_config, validate_runtime_selection
+from cota.endpoints import IMAGE_ENDPOINTS
+from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment
 from cota.executor.tools import ToolRegistry
 from cota.executor.user_memory import create_user_memory
-from cota.constant import DEFAULT_CONFIG
-from cota.runtime.pi_runtime import validate_runtime_selection
-from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment
+from cota.llm import LLM
+from cota.processor import Processor
+from cota.retrieval.embedding import EmbeddingClient
+from cota.store import Store
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +47,12 @@ class Agent:
             deploy, {}, base_path=os.getcwd())
         if not isinstance(self.environment, ExecutionEnvironment):
             raise TypeError('environment must be an ExecutionEnvironment')
-        self.processor = Processor(agent=self, store=self.store)
+        self.channel_config = {}
+        self._image_endpoints = {}
+        self._owned = ExitStack()
+        self._lifecycle = asyncio.Lock()
+        self._async_setup_done = False
+        self._closed = False
 
         self.config_path: Optional[Text] = None
         self.workspace_path: Optional[Text] = None
@@ -88,116 +84,56 @@ class Agent:
         *,
         delegate_of: Optional[Text] = None,
     ) -> "Agent":
-        logger.debug(f"Loading agent config from path: {path}")
-
-        with open(os.path.join(path, "agent.yml"), encoding="utf-8") as f:
-            agent_config = yaml.safe_load(f)
-        with open(os.path.join(path, "endpoints.yml"), encoding="utf-8") as f:
-            endpoints_config = yaml.safe_load(f)
-        agent_config = cls.merge_agent_config(agent_config)
-
-        system_config = agent_config.get("system", {})
-        name = system_config.get("name")
-        description = system_config.get("description")
-        dialogue = agent_config.get("dialogue", {})
-        validate_runtime_selection(dialogue)
-        user_proxy = agent_config.get("user_proxy", {})
-        deploy = agent_config.get('deploy', DEFAULT_DEPLOY)
-        environment = ExecutionEnvironment.for_deployment(deploy, agent_config.get('environment', {}), base_path=path)
-        delegates = discover_delegates(path)
-        validate_delegation(delegate_of, delegates, dialogue, environment.type)
-
-        # Skill-based business cases
-        policy_dir = os.path.join(path, 'policy')
-        policy_index = PolicyIndex.build(policy_dir) if os.path.isdir(policy_dir) else None
-
-        # Resolve file-backed SQLite paths relative to this Bot, not the CLI's
-        # working directory. Store and user memory must use the same path.
-        store_config = endpoints_config.get("base_store", {})
-        if (delegate_of is None and store_config.get("type", "").lower() == "sql"
-                and store_config.get("dialect", "mysql+pymysql").startswith("sqlite")):
-            database = store_config.get("db", "cota.db")
-            if database != ":memory:":
-                database = os.path.abspath(os.path.join(path, database))
-                os.makedirs(os.path.dirname(database), exist_ok=True)
-                store_config["db"] = database
-
-        # Store
-        if not store:
-            store = Store.create(store_config)
-
-        # LLMs — image endpoints are stored separately; they are not chat completion models.
-        IMAGE_ENDPOINT_NAMES = {'image-generate', 'image-understanding'}
-        llms = {}
-        image_endpoints = {}
-        for llm_name, config in endpoints_config.get("llms", {}).items():
-            if llm_name in IMAGE_ENDPOINT_NAMES:
-                image_endpoints[llm_name] = config
-                continue
-            logger.debug(f"Initializing LLM: {llm_name}")
-            llms[llm_name] = LLM(config)
-            llms[llm_name].name = llm_name
-
-        knowledge = KnowledgeSource.load(path)
-
-        # Embeddings
-        embedding_clients = {}
-        for emb_name, config in endpoints_config.get('embeddings', {}).items():
-            from cota.llm.factory import endpoint_value
-            embedding_clients[emb_name] = EmbeddingClient({
-                'key': endpoint_value(config, 'key'),
-                'apibase': endpoint_value(config, 'apibase'),
-                'model': endpoint_value(config, 'model'),
-                'dimensions': config.get('dimensions'),
-            })
-
-        # User memory
-        user_memory = create_user_memory(endpoints_config) if delegate_of is None else None
-
-        # Workspace
-        workspace_path = os.path.abspath(os.path.join(path, "workspace"))
-        os.makedirs(workspace_path, exist_ok=True)
-
-        # Python extensions; Pi native tools are supplied by the execution environment.
-        tool_registry = ToolRegistry()
-        from cota.executor.tools.registry import ToolPolicy
-        tool_config = agent_config.get('tools', {})
-        tool_registry.set_policy(ToolPolicy(
-            allow=tool_config.get('allow'), deny=tool_config.get('deny'),
-        ))
-
-        agent = cls(
-            name=name,
-            description=description,
-            store=store,
-            llms=llms,
-            dialogue=dialogue,
-            user_proxy=user_proxy,
-            deploy=deploy,
-            environment=environment,
-        )
-
-        agent.config_path = path
-        agent.workspace_path = workspace_path
-        agent._tool_registry = tool_registry
-        agent.scheduler_enabled = delegate_of is None and tool_registry.is_allowed('schedule')
-        if policy_index:
-            tool_registry.register(PolicyTool(policy_index, agent))
-        for spec in delegates:
-            tool_registry.register(DelegatedBotTool(spec, deploy))
-        skill_dir = os.path.abspath(os.path.join(path, 'skills'))
-        agent.skill_paths = [skill_dir] if os.path.isdir(skill_dir) else []
-        agent.user_memory = user_memory
-        agent._image_endpoints = image_endpoints
-        agent._embedding_clients = embedding_clients
-        agent.knowledge = knowledge
-        agent._policy_index = policy_index
-
+        bot = BotDefinition.load(path, delegate_of=delegate_of)
+        system = bot.config['system']
+        agent = cls(name=system.get('name'), description=system['description'],
+                    store=store, llms={}, dialogue=bot.config['dialogue'], user_proxy=bot.config['user_proxy'],
+                    deploy=bot.deploy, environment=bot.environment)
+        agent.config_path = str(bot.root)
+        agent.workspace_path = str(bot.root / 'workspace')
+        agent.skill_paths = [str(bot.root / 'skills')] if (bot.root / 'skills').is_dir() else []
+        agent.channel_config = bot.channels
+        agent.knowledge = bot.knowledge
+        agent._policy_index = bot.policy
+        agent._tool_registry = bot.tool_registry(agent)
+        agent.scheduler_enabled = delegate_of is None and bot.tools.is_allowed('schedule')
+        agent._bind_models(bot.endpoints)
+        agent._open_storage(bot.endpoints, delegated=delegate_of is not None)
         return agent
 
-    # =========================================================================
-    # Accessors
-    # =========================================================================
+    def _bind_models(self, endpoints):
+        for name, settings in endpoints.get('llms', {}).items():
+            if name in IMAGE_ENDPOINTS.values():
+                self._image_endpoints[name] = settings
+            else:
+                model = LLM(settings, lazy=True)
+                model.name = name
+                self.llms[name] = model
+        self._embedding_clients = {name: EmbeddingClient(settings)
+                                   for name, settings in endpoints.get('embeddings', {}).items()}
+
+    def _open_storage(self, endpoints, *, delegated):
+        """Rollback a partial open. An injected Store always belongs to its caller."""
+        settings = endpoints['base_store']
+        needs_database = not delegated or self.store is None
+        with ExitStack() as opened:
+            if needs_database and settings.get('dialect', '').startswith('sqlite') and settings['db'] != ':memory:':
+                Path(settings['db']).parent.mkdir(parents=True, exist_ok=True)
+            if self.store is None:
+                self.store = Store.create(settings)
+                if hasattr(self.store, 'close'):
+                    opened.callback(self.store.close)
+            if not delegated:
+                self.user_memory = create_user_memory(endpoints)
+                if hasattr(self.user_memory, 'close'):
+                    opened.callback(self.user_memory.close)
+            Path(self.workspace_path).mkdir(parents=True, exist_ok=True)
+            self._owned = opened.pop_all()
+
+    @cached_property
+    def processor(self):
+        """Keep the SDK's default processor lazy. Applications create one per turn."""
+        return self.create_processor()
 
     def get_tool_registry(self) -> ToolRegistry:
         if self._tool_registry is None:
@@ -205,9 +141,10 @@ class Agent:
         return self._tool_registry
 
     def llm_instance(self, llm_name: Optional[Text] = None) -> LLM:
+        if not self.llms:
+            raise ValueError('No chat model configured; set llms in endpoints.yml')
         if llm_name is None:
-            _, first_llm = next(iter(self.llms.items()))
-            return first_llm
+            return next(iter(self.llms.values()))
         llm_config = self.llms.get(llm_name)
         if llm_config is None:
             raise ValueError(f"LLM with name '{llm_name}' not found.")
@@ -233,39 +170,39 @@ class Agent:
 
     async def async_setup(self):
         """Idempotent async resource initialization. Call once after load_from_path."""
-        if getattr(self, '_async_setup_done', False):
-            return
-        await self.init_embeddings()
-        self._async_setup_done = True
+        async with self._lifecycle:
+            if self._closed:
+                raise RuntimeError('Agent is closed')
+            if not self._async_setup_done:
+                await self.init_embeddings()
+                self._async_setup_done = True
 
     async def cleanup(self):
-        try:
-            if self._tool_registry:
-                await self._tool_registry.cleanup()
-        finally:
-            closeable = []
-            models = {id(model): model for model in (self.llms or {}).values()}
-            closeable.extend(model.close() for model in models.values()
-                             if callable(getattr(model, 'close', None)))
-            closeable.extend(client.close() for client in self._embedding_clients.values())
-            results = await asyncio.gather(*closeable, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
+        """Close delegated tools first, then clients, then only owned database engines."""
+        async with self._lifecycle:
+            if self._closed:
+                return
+            self._closed = True
+            with self._owned:
+                try:
+                    if self._tool_registry is not None:
+                        await self._tool_registry.cleanup()
+                finally:
+                    await self._close_models()
+
+    async def _close_models(self):
+        clients = [*(self.llms or {}).values(), *self._embedding_clients.values()]
+        unique = {id(client): client for client in clients}
+        pending = [client.close() for client in unique.values() if callable(getattr(client, 'close', None))]
+        results = await asyncio.gather(*pending, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     def create_processor(self, message_bus=None) -> Processor:
         return Processor(agent=self, store=self.store, message_bus=message_bus)
 
     @classmethod
     def merge_agent_config(cls, config):
-        import copy
-        validate_bot_config(config)
-        default_config = copy.deepcopy(DEFAULT_CONFIG)
-        def _merge(base, update):
-            for key in update:
-                if key in base and isinstance(base[key], dict) and isinstance(update[key], dict):
-                    _merge(base[key], update[key])
-                else:
-                    base[key] = update[key]
-            return base
-        return _merge(default_config, config)
+        merged, _, _ = resolve_agent_config(config)
+        return merged

@@ -7,9 +7,8 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-import yaml
-
 from cota.config import validate_bot_config
+from cota.yaml_io import read_mapping
 from cota.dst import DST
 from cota.events import Event, UserUtterEvent
 from cota.events.utils.delegation import SESSION_PREFIX
@@ -56,8 +55,8 @@ def discover_delegates(base):
         if entry.is_dir():
             name, path, reference = entry.name, entry.resolve(), None
         elif entry.suffix.lower() in {'.yml', '.yaml'}:
-            data = yaml.safe_load(entry.read_text(encoding='utf-8'))
-            if (not isinstance(data, dict) or set(data) != {'path'}
+            data = read_mapping(entry)
+            if (set(data) != {'path'}
                     or not isinstance(data['path'], str) or not data['path'].strip()):
                 raise ValueError(f'{entry} must contain a nonempty path')
             name, path, reference = entry.stem, (entry.parent / data['path']).resolve(), entry
@@ -72,9 +71,9 @@ def discover_delegates(base):
         manifest = path / 'agent.yml'
         if not manifest.is_file() or not (path / 'endpoints.yml').is_file():
             raise ValueError(f'{entry} must target a Bot directory with agent.yml and endpoints.yml')
-        config = yaml.safe_load(manifest.read_text(encoding='utf-8'))
+        config = read_mapping(manifest)
         try:
-            validate_bot_config(config)
+            validate_bot_config(config, base_path=path)
         except ValueError as error:
             raise ValueError(f'{manifest}: {error}') from error
         system = config.get('system', {})

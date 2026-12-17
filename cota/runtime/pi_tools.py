@@ -6,16 +6,14 @@ import logging
 
 from cota.channels.sending import SendCapabilities
 from cota.events import BotUtterEvent
+from cota.endpoints import IMAGE_ENDPOINTS, image_available
 from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment, NATIVE_TOOLS
 from cota.executor.tools.registry import PI_EXTENSION_TOOLS
 from cota.inputs import is_scheduled_session
 
 logger = logging.getLogger(__name__)
 
-_IMAGE_ENDPOINTS = {
-    'image_generate': ('image-generate', 'imageGenerate'),
-    'image_understand': ('image-understanding', 'imageUnderstanding'),
-}
+_IMAGE_OPTIONS = {'image_generate': 'imageGenerate', 'image_understand': 'imageUnderstanding'}
 
 
 class TurnTools:
@@ -84,8 +82,8 @@ class TurnTools:
             return False
         if name == 'query_knowledge':
             return self.knowledge is not None
-        if name in _IMAGE_ENDPOINTS:
-            return self._image_endpoint_config(_IMAGE_ENDPOINTS[name][0]) is not None
+        if name in IMAGE_ENDPOINTS:
+            return image_available(getattr(self.agent, '_image_endpoints', {}).get(IMAGE_ENDPOINTS[name]))
         return name == 'web_fetch'
 
     def authorize_pi(self, name):
@@ -96,20 +94,16 @@ class TurnTools:
         options = {'deploy': self.deploy, 'environment': self.environment.to_dict()}
         if self.extension_allowed('query_knowledge'):
             options['knowledge'] = {'guidance': self.knowledge.guidance}
-        for name, (endpoint, key) in _IMAGE_ENDPOINTS.items():
+        for name, key in _IMAGE_OPTIONS.items():
             if self.extension_allowed(name):
-                options[key] = self._image_endpoint_config(endpoint)
+                options[key] = self._image_endpoint_config(IMAGE_ENDPOINTS[name])
         return options
 
     def _image_endpoint_config(self, name):
         endpoints = getattr(self.agent, '_image_endpoints', {})
         config = endpoints.get(name)
-        if not config or not isinstance(config, dict):
+        if not image_available(config):
             return None
-        for field in ('key', 'apibase', 'model'):
-            value = config.get(field)
-            if not isinstance(value, str) or not value.strip():
-                return None
         result = {'apiKey': config['key'], 'baseUrl': config['apibase'], 'model': config['model'],
                   'type': config.get('type', 'openai'),
                   **{k: config[k] for k in ('size', 'quality', 'response_format') if k in config}}
@@ -151,7 +145,7 @@ class TurnTools:
                 else 'Not selected by environment.shell')
             add(name, 'pi', name in self._native_tools, reason)
         add('web_fetch', 'cota', self.extension_allowed('web_fetch'), 'Disabled by tools policy')
-        for name, (endpoint, _) in _IMAGE_ENDPOINTS.items():
+        for name, endpoint in IMAGE_ENDPOINTS.items():
             add(name, 'cota', self.extension_allowed(name), f'Requires {endpoint} endpoint in llms and tool permission')
         add('send_message', 'cota', self.send_schema() is not None,
             'No permitted attachment, channel option or alternative destination for this input')

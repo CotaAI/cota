@@ -2,15 +2,14 @@
 import asyncio
 from pathlib import Path
 import sys
-import yaml
 
 from cota.annotation_files import read_worksheet, write_worksheet
 from cota.workbench import open_bot_store, policy_draft
+from cota.yaml_io import read_mapping
 
 
 def _budgets(config):
-    with open(Path(config) / "agent.yml", encoding="utf-8") as f:
-        config_data = yaml.safe_load(f) or {}
+    config_data = read_mapping(Path(config) / 'agent.yml')
     policy = config_data.get("policy", {})
     return {key: policy[key] for key in ('max_policies', 'max_chars') if key in policy}
 
@@ -29,9 +28,8 @@ async def _run(args):
             print(f'已生成 Policy 文件：{args.output}\n'
                   '将文件放入 Bot 的 policy/ 目录，重新加载 Agent 即可生效。')
     finally:
-        engine = getattr(store, 'engine', None)
-        if engine is not None:
-            engine.dispose()
+        if store is not None:
+            store.close()
 
 
 def run_annotation(args):

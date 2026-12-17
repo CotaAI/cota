@@ -39,7 +39,7 @@ def test_cli_explicitly_selects_chat_factory(tmp_path, monkeypatch, enabled):
     from unittest.mock import Mock
     import cota.cli.run as cli
     import cota.webapp
-    agent = SimpleNamespace(name='Bot')
+    agent = SimpleNamespace(name='Bot', channel_config={'web': {'enabled': True}})
     channel_factory, chat_factory = Mock(), Mock()
     channel_factory.return_value.router.routes = []
     chat_factory.return_value.router.routes = []
@@ -50,7 +50,7 @@ def test_cli_explicitly_selects_chat_factory(tmp_path, monkeypatch, enabled):
     monkeypatch.setattr(cota.webapp, 'create_app', chat_factory)
     cli.run(SimpleNamespace(config=str(tmp_path), chat_app=enabled))
     selected, unused = (chat_factory, channel_factory) if enabled else (channel_factory, chat_factory)
-    selected.assert_called_once_with(agent, config_path=str(tmp_path), channel_config={})
+    selected.assert_called_once_with(agent, config_path=str(tmp_path), channel_config=agent.channel_config)
     selected.return_value.run.assert_called_once()
     unused.assert_not_called()
 

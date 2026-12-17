@@ -12,6 +12,7 @@ import sys
 from uuid import uuid4
 
 from cota.events import Event, EventType, BotUtterEvent
+from cota.config import validate_runtime_selection
 from cota.constant import DEFAULT_AGENT_LOOP_PROMPT, DEFAULT_DIALOGUE_MAX_TOKENS
 from .pi_bridge import PiBridge, PiExecutionError, PiModelError
 from .pi_context import TurnContext
@@ -21,14 +22,6 @@ from .pi_tools import TurnTools
 from cota.llm.observation import model_trace
 
 logger = logging.getLogger(__name__)
-
-
-def validate_runtime_selection(dialogue):
-    engine = (dialogue or {}).get('runtime', 'pi')
-    if engine == 'legacy':
-        raise ValueError('dialogue.runtime=legacy was removed; set dialogue.runtime to pi or omit it.')
-    if engine != 'pi':
-        raise ValueError(f'Unknown dialogue.runtime: {engine}')
 
 
 class RunInProgress(RuntimeError):

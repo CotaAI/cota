@@ -1,6 +1,6 @@
 # endpoints.yml
 
-`endpoints.yml` 描述模型服务、存储和部署连接。`Agent.load_from_path()` 使用 `base_store` 创建 Store 和用户记忆，使用 `llms` 创建模型客户端，并把 `embeddings` 提供给 Policy；Channel 配置由 CLI 或应用入口加载。
+`endpoints.yml` 描述模型服务、存储和部署连接。Bot 加载时先校验配置，再打开 Store 和用户记忆。聊天和向量服务的客户端按需创建。检查配置可运行 `cota check --config ./my_bot`，检查不会发送模型请求。
 
 ## 可用的最小配置
 
@@ -31,14 +31,17 @@ channels:
 | 字段 | 作用 |
 | --- | --- |
 | `type` | `memory` 或 `sql`；省略时为 memory |
-| `snapshot_interval` | 快照事件间隔，默认 100 |
+| `snapshot_interval` | 快照事件间隔，须为正整数，默认 100 |
 | `dialect` | SQLAlchemy dialect；建议 SQLite 使用 `sqlite` |
 | `db` | SQLite 文件路径、`:memory:` 或服务器数据库名 |
 | `host` / `port` | 服务器数据库地址 |
 | `username` / `password` | 服务器数据库凭证 |
-| `login_db` / `query` | SQLStore 的可选连接设置 |
+| `login_db` | 仅供 SQLStore 初始化目标数据库时使用 |
+| `query` | Store 和用户记忆共用的 SQLAlchemy 连接参数 |
 
-SQLite 相对文件路径由 `Agent.load_from_path()` 转换为 Bot 目录下的绝对路径，Store 与 UserMemory 复用它。单独调用 `Store.create()` 不做 Bot 路径解析。SQL 配置省略 dialect 时，Store 与记忆工厂的缺省值不同，因此应显式填写 dialect 和 db。
+Bot 的 Store 和用户记忆使用同一组 SQL 连接参数，各自管理连接池。SQLite 相对路径以 Bot 目录为基准，省略 `db` 时使用 `cota.db`。工作台和标注命令按同样规则查找已有数据库。单独调用 `Store.create()` 时，相对路径仍以当前工作目录为基准。
+
+`type: sql` 省略 `dialect` 时使用 `mysql+pymysql`，默认数据库名为 `mysql`。建议始终显式填写 `dialect` 和 `db`。升级前如曾省略这些字段，请核对原有用户记忆的位置，修改配置不会自动迁移已有数据。
 
 服务器数据库示例：
 
@@ -53,20 +56,21 @@ base_store:
   password: replace-with-database-password
 ```
 
-这只是存储片段，需要与模型配置合并。`login_db` 和 `query` 当前仅由 SQLStore 使用，不会传给 SQLUserMemory。数据库权限和部署连接可用性由部署方准备。
+以上存储片段需要与模型配置合并。部署方负责准备数据库权限和连接环境。
 
 ## llms
 
-`llms` 是名称到配置的映射，供 `dialogue.llm`、Policy 和 knowledge 引用。
+`llms` 按名称配置模型。建议用 `agent.yml` 的 `dialogue.llm` 明确指定主模型。省略时选择第一个聊天模型，跳过图片端点。使用 SDK 仅加载资源时可以省略 `llms`，此时不能发起对话。
 
 | `type` | 支持字段 |
 | --- | --- |
 | `openai`（默认） | `key`、`apibase`、`model`、可选 `thinking`、`reasoning_effort`、`timeout_seconds`、`max_retries` |
 | `openai-responses` | `key`、`apibase`、`model`、可选 `reasoning_effort`、`timeout_seconds`、`max_retries` |
+| `anthropic` | `key`、`apibase`、`model`、可选 `timeout_seconds`、`max_retries` |
 | `openai-rag` | `key`、`apibase`、`model`、`knowledge_id`、可选 `rag_prompt`、`thinking`、`timeout_seconds`、`max_retries` |
 | `custom` | `key`、完整 HTTP URL `apibase`、`model`；支持本地 `timeout_seconds`，其余业务配置传入 JSON 请求体 |
 
-OpenAI 类型的 `apibase` 为 API base URL；custom 类型直接 POST 到该 URL。custom 服务应返回 `content` 和可选的 OpenAI 风格 `tool_calls`。`openai-rag` 依赖服务商支持 retrieval 扩展。不是所有看起来兼容 OpenAI 的服务都支持工具调用或该扩展。
+使用 `anthropic` 需要在 Bot 的 Python 环境中单独安装 `anthropic` 包。OpenAI 类型的 `apibase` 填 API 基础地址，custom 类型直接 POST 到该 URL。custom 服务应返回 `content` 和可选的 OpenAI 风格 `tool_calls`。`openai-rag` 依赖服务商支持 retrieval 扩展。不是所有看起来兼容 OpenAI 的服务都支持工具调用或该扩展。
 
 `openai` 使用 `/chat/completions`。`openai-responses` 使用 `/responses`，适合需要在 Responses API 上调用工具的模型，例如 `gpt-6.2-sol` 和 `gpt-6.2-astra`。两种类型的 `apibase` 都填写 API 基础地址。为 GPT-6.2 配置 `reasoning_effort: low` 可以限制推理开销。其他模型请按端点支持的值配置。
 
@@ -158,11 +162,13 @@ embeddings:
     dimensions: 1024
 ```
 
-`type` 当前只支持 `openai`，`dimensions` 可省略，填写时必须为正整数；其他字段不被接受。Policy 可以复用缓存的文档向量，缓存键包含服务地址、模型、维度和语料内容。策略引用见 [Policy 配置](policy.md)。
+向量服务使用 OpenAI 兼容接口。`dimensions` 可省略，需要指定维度时请填写模型支持的正整数。Policy 可以复用缓存的文档向量，缓存键包含服务地址、模型、维度和语料内容。策略引用见 [Policy 配置](policy.md)。
 
 ## channels
 
-CLI 按 `agent.yml`、`endpoints.yml` 的顺序合并每个 channel；后者覆盖同名字段。`Agent.load_from_path()` 本身不会启动或保留一个 ChannelManager。SDK 使用 `create_app(agent, channel_config=...)` 时传入 channels 内部映射，例如 `{"web": {"enabled": True}}`。
+加载时先读取 `agent.yml` 的 Channel 默认值，再用 `endpoints.yml` 覆盖同名 Channel 的同名字段。嵌套字段整体替换。合并结果保存在 `agent.channel_config`，可能包含平台凭证，请勿写入日志。
+
+`cota run` 直接使用合并结果。`cota shell` 使用终端渠道。SDK 若要启用配置中的渠道，显式传入 `Application(agent, channels=agent.channel_config)` 或 `create_app(agent, channel_config=agent.channel_config)`。
 
 内置类型包括 `web`、`feishu`、`cmdline`；其他平台可安装独立 Channel 插件。映射键是实例名，`type` 指定实现，省略时使用实例名；也可使用互斥的 `factory: "module:callable"`。`enabled` 必须是布尔值，缺省为 false；安装插件不会自动启用它。类型只在已启用实例创建时加载，未安装的已启用类型会报错。实例名与类型名为最多 64 字符的小写标识符，可使用数字及 `_` / `-` 分隔，从字母开始。内置 Web 保留 `web` 实例名，不能别名或覆盖。
 
@@ -206,6 +212,6 @@ channels:
 
 飞书需安装可选依赖。`allow_from: []` 的权限语义为拒绝所有人，`["*"]` 允许全部用户，其他列表只允许指定用户。标准 ChannelManager 启动时还会拒绝已启用飞书的缺省或空列表，因此实际接入需填写允许用户。群聊的 dialogue mode 和身份校验见 [飞书部署](../deployment/feishu.md)。内置 [Web app](../deployment/chat-app.md) 是可选界面，不是启动 Bot 服务的必需项。
 
-配置加载与服务启动见 `cota/agent.py`、`cota/llm/factory.py`、`cota/cli/run.py`、`cota/server/app.py`、`cota/server/web.py`。Store 类型由 `cota/store/base.py` 中的 `Store.create()` 选择，SQL 连接与表结构检查见 `cota/store/sql.py`。
+配置加载与服务启动见 `cota/bot_loader.py`、`cota/endpoints.py`、`cota/agent.py`、`cota/llm/factory.py`、`cota/cli/run.py`、`cota/server/app.py`、`cota/server/web.py`。Store 类型由 `cota/store/base.py` 中的 `Store.create()` 选择，SQL 连接与表结构检查见 `cota/store/sql.py`。
 
 相关文档：[配置总览](overview.md) · [Agent 配置](agent.md) · [用户记忆](../components/user_memory.md) · [应用 API](../deployment/api.md)

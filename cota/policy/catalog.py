@@ -13,20 +13,7 @@ from pathlib import Path
 import yaml
 
 from cota.retrieval.chunker import parse_frontmatter
-
-
-class _StrictLoader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
-        self.flatten_mapping(node)
-        seen = set()
-        for key_node, _ in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, str):
-                raise ValueError('YAML object keys must be strings')
-            if key in seen:
-                raise ValueError(f'Duplicate YAML key: {key}; use separate ordered list items')
-            seen.add(key)
-        return super().construct_mapping(node, deep=deep)
+from cota.yaml_io import StrictLoader
 
 
 _H2 = re.compile(r'^##\s+(.+)$', re.MULTILINE)
@@ -270,7 +257,7 @@ class PolicyCatalog:
                     policies.extend(cls.from_document({'policies': parsed}, **budgets).policies)
             else:
                 try:
-                    doc = yaml.load(text, Loader=_StrictLoader)
+                    doc = yaml.load(text, Loader=StrictLoader)
                 except yaml.YAMLError as exc:
                     raise ValueError(f'Invalid Policy YAML: {source}') from exc
                 policies.extend(cls.from_document(doc, **budgets).policies)

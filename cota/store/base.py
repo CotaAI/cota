@@ -104,7 +104,7 @@ class Store(InputAdmissionMixin, ExecutionMixin):
     @staticmethod
     def create(endpoint_config: Dict, *, existing_only=False) -> "Store":
         from .memory import MemoryStore
-        from .sql import SQLStore
+        from .sql import SQLStore, sql_options
 
         kind = endpoint_config.get('type', 'memory')
         interval = endpoint_config.get('snapshot_interval', 100)
@@ -112,14 +112,7 @@ class Store(InputAdmissionMixin, ExecutionMixin):
             return MemoryStore(snapshot_interval=interval)
         if kind.lower() != 'sql':
             raise ValueError(f'Unknown Store type: {kind}')
-        dialect = endpoint_config.get('dialect', 'mysql+pymysql')
-        defaults = ({'db': 'cota.db'} if dialect.startswith('sqlite') else
-                    {'host': '127.0.0.1', 'port': 3306, 'db': 'mysql',
-                     'username': 'root', 'password': ''})
-        keys = ('host', 'port', 'db', 'username', 'password', 'login_db', 'query')
-        return SQLStore(dialect=dialect, snapshot_interval=interval, existing_only=existing_only, **{
-            k: endpoint_config.get(k, defaults.get(k)) for k in keys
-            if k in endpoint_config or k in defaults})
+        return SQLStore(snapshot_interval=interval, existing_only=existing_only, **sql_options(endpoint_config))
 
     def _write_data(self, dst, delivery_target):
         data = dst.commit_data()

@@ -149,25 +149,17 @@ class SQLUserMemory(UserMemory):
         db: str = "user_memory.db",
         username: Optional[str] = None,
         password: Optional[str] = None,
+        query: Optional[Dict] = None,
     ) -> None:
         import sqlalchemy as sa
         from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-        if dialect == "sqlite":
-            url = f"sqlite:///{db}"
-        else:
-            url = sa.engine.url.URL.create(
-                drivername=dialect,
-                username=username,
-                password=password,
-                host=host,
-                port=port,
-                database=db,
-            )
+        url = sa.engine.URL.create(dialect, username=username, password=password,
+                                   host=host, port=port, database=db, query=query or {})
 
         self._io_lock = threading.RLock()
         options = {}
-        if dialect == "sqlite":
+        if dialect.startswith("sqlite"):
             options["connect_args"] = {"check_same_thread": False}
             if db == ":memory:":
                 options["poolclass"] = sa.pool.StaticPool
@@ -187,10 +179,17 @@ class SQLUserMemory(UserMemory):
                 sa.UniqueConstraint("user_id", "key", name="uq_user_key"),
             )
 
-        Base.metadata.create_all(self._engine)
-        self._session_factory = sessionmaker(bind=self._engine)
+        try:
+            Base.metadata.create_all(self._engine)
+            self._session_factory = sessionmaker(bind=self._engine)
+        except Exception:
+            self.close()
+            raise
         self._Row = _UserMemoryRow
         logger.info(f"SQLUserMemory initialised (dialect={dialect}, db={db})")
+
+    def close(self):
+        self._engine.dispose()
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
@@ -275,6 +274,7 @@ def create_user_memory(endpoints_config: Dict) -> UserMemory:
             db=store_config.get("db", "user_memory.db"),
             username=store_config.get("username"),
             password=store_config.get("password"),
+            query=store_config.get("query"),
         )
         logger.info("UserMemory: using SQL backend")
         return mem

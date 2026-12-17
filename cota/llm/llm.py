@@ -1,11 +1,11 @@
 """Main LLM class for high-level language model operations."""
 
 import asyncio
+from functools import cached_property
 from typing import List, Dict, Text, Optional, Any
 
-from .factory import LLMClientFactory
+from .factory import LLMClientFactory, validate_chat_options
 from .observation import observe_model_call
-from .limits import request_limits
 
 
 class LLM:
@@ -15,21 +15,27 @@ class LLM:
     language models through different client implementations.
     """
     
-    def __init__(self, config: Dict):
+    def __init__(self, config: Dict, *, lazy=False):
         """Initialize LLM with configuration.
         
         Args:
             config: Configuration dictionary containing client type and parameters
         """
-        self.timeout_seconds, self.max_retries = request_limits(config)
+        self.timeout_seconds, self.max_retries = validate_chat_options(config)
         self.supports_images = config.get('vision', False)
-        if type(self.supports_images) is not bool:
-            raise ValueError('endpoints.yml llms.<name>.vision must be boolean')
         self.context_window = config.get('context_window')
-        if self.context_window is not None and (type(self.context_window) is not int or self.context_window < 2):
-            raise ValueError('endpoints.yml llms.<name>.context_window must be an integer greater than 1')
-        self.client = LLMClientFactory.create_client(config)
         self.name = config.get('model')
+        if lazy:
+            # File-backed Agents have already validated every model, including unused ones.
+            self._settings = dict(config)
+        else:
+            self.client = LLMClientFactory.create_client(config)
+
+    @cached_property
+    def client(self):
+        if self._settings is None:
+            raise RuntimeError('LLM is closed')
+        return LLMClientFactory.create_client(self._settings)
 
     def pi_provider(self):
         """Resolve an ordinary endpoint for Pi; never serialize it into traces.
@@ -94,4 +100,6 @@ class LLM:
             raise
 
     async def close(self):
-        await self.client.close()
+        self._settings = None
+        if 'client' in vars(self):
+            await self.client.close()

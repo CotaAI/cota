@@ -4,7 +4,8 @@ from pathlib import Path
 
 import yaml
 
-from cota.policy import PolicyCatalog, _StrictLoader
+from cota.policy import PolicyCatalog
+from cota.yaml_io import StrictLoader
 from cota.conversation import visible_text
 
 
@@ -59,7 +60,7 @@ def worksheet_text(document, source=None):
 
 def read_worksheet(path, **budgets):
     try:
-        document = yaml.load(Path(path).read_text(encoding='utf-8'), Loader=_StrictLoader)
+        document = yaml.load(Path(path).read_text(encoding='utf-8'), Loader=StrictLoader)
     except yaml.YAMLError as exc:
         raise ValueError(f'Policy YAML 格式错误：{exc}') from exc
     policies = PolicyCatalog.from_document(document, **budgets).policies

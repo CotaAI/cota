@@ -4,7 +4,7 @@ from typing import Dict
 import re
 
 from .base import LLMClient
-from .openai import OpenAIClient, OpenAIRAGClient
+from .openai import OpenAIClient, OpenAIRAGClient, validate_reasoning_effort
 from .openai_responses import OpenAIResponsesClient
 from .anthropic import AnthropicClient
 from .custom import CustomHttpClient
@@ -19,6 +19,23 @@ def endpoint_value(config, key):
     if re.fullmatch(r'\$\{[^{}]+\}', value):
         raise ValueError(f'endpoints.yml 的 {key} 不支持环境变量引用，请直接填写实际值')
     return value
+
+
+def validate_chat_options(config):
+    """Shared by offline checks and the SDK. No imports of provider SDKs here."""
+    kind = config.get('type', 'openai')
+    if kind not in ('openai', 'openai-responses', 'anthropic', 'openai-rag', 'custom'):
+        raise ValueError('Unsupported client type in endpoints.yml')
+    if kind in ('openai', 'openai-responses'):
+        validate_reasoning_effort(config.get('reasoning_effort'))
+    if kind == 'openai-rag' and 'knowledge_id' not in config:
+        raise ValueError('endpoints.yml openai-rag requires knowledge_id')
+    if type(config.get('vision', False)) is not bool:
+        raise ValueError('endpoints.yml llms.<name>.vision must be boolean')
+    window = config.get('context_window')
+    if window is not None and (type(window) is not int or window < 2):
+        raise ValueError('endpoints.yml llms.<name>.context_window must be an integer greater than 1')
+    return request_limits(config)
 
 
 class LLMClientFactory:

@@ -1,6 +1,6 @@
 # agent.yml
 
-`agent.yml` 定义 Bot 的业务行为。`Agent.load_from_path()` 先调用严格 validator，再与默认值合并；未知顶层字段或未知 dialogue 字段直接报错。
+`agent.yml` 定义 Bot 的业务行为。`Agent.load_from_path()` 先校验各配置段，再合并默认值。未知顶层字段或未知 dialogue 字段直接报错。
 
 ## 最小示例
 
@@ -32,7 +32,7 @@ tools:
 | `system.description` | 可选文本；缺省使用个人助理描述 |
 | `system.version` | 可选版本标记，专业 Bot 被委派时写入 Trace |
 | `dialogue.runtime` | `pi`；只支持 Pi |
-| `dialogue.llm` | 省略时用 endpoints 中第一个模型 |
+| `dialogue.llm` | 省略时按 `llms` 的声明顺序使用第一个聊天模型，跳过两个图片端点。显式指定的名称必须存在且指向聊天模型 |
 | `dialogue.mode` | `direct` 或 `group`，默认 `direct` |
 | `dialogue.response` | `passive` 或 `proactive`，默认 `passive` |
 | `dialogue.prompt` | 文本模板，省略时使用默认业务指引 |

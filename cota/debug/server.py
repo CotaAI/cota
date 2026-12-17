@@ -151,12 +151,12 @@ def session_url(base, session_id):
 async def serve_stored(config, session_id=None):
     """A local reader: never load an Agent, start channels, or invoke Pi."""
     from types import SimpleNamespace
-    import yaml
+    from cota.yaml_io import read_mapping
     from cota.debug.inspector import Inspector
     from cota.workbench import open_bot_store
 
     path = Path(config)
-    settings = yaml.safe_load((path / 'agent.yml').read_text(encoding='utf-8')) or {}
+    settings = read_mapping(path / 'agent.yml')
     store = open_bot_store(path)
     try:
         if session_id and await store.session_metadata(session_id) is None:
@@ -170,4 +170,4 @@ async def serve_stored(config, session_id=None):
         finally:
             await viewer.close()
     finally:
-        store.engine.dispose()
+        store.close()

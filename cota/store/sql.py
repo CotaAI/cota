@@ -14,6 +14,22 @@ from .errors import StoreConflict
 from .snapshots import digest
 
 
+def sql_options(config):
+    """The same SQL connection defaults serve Store and Bot user memory."""
+    dialect = config.get('dialect', 'mysql+pymysql')
+    if not isinstance(dialect, str) or not dialect.strip():
+        raise ValueError('endpoints.yml: base_store.dialect must be text')
+    defaults = ({'db': 'cota.db'} if dialect.startswith('sqlite') else
+                {'host': '127.0.0.1', 'port': 3306, 'db': 'mysql', 'username': 'root', 'password': ''})
+    keys = ('host', 'port', 'db', 'username', 'password', 'login_db', 'query')
+    options = {'dialect': dialect, **defaults, **{k: config[k] for k in keys if k in config}}
+    if isinstance(options['db'], Path):
+        options['db'] = str(options['db'])
+    if not isinstance(options['db'], str) or not options['db'].strip():
+        raise ValueError('endpoints.yml: base_store.db must be text')
+    return options
+
+
 class SQLStore(SQLDeliveryStore, Store):
     # Keep the table classes accessible to SDK users inspecting SQLStore metadata.
     Base = models.Base
@@ -37,8 +53,10 @@ class SQLStore(SQLDeliveryStore, Store):
                 options['poolclass'] = sa.pool.StaticPool
         self.engine = sa.create_engine(url, **options)
         if login_db and not existing_only:
-            self._create_database(self.engine, db)
-            self.engine.dispose()
+            try:
+                self._create_database(self.engine, db)
+            finally:
+                self.engine.dispose()
             self.engine = sa.create_engine(url.set(database=db), **options)
         try:
             inspector = sa.inspect(self.engine)
@@ -63,6 +81,9 @@ class SQLStore(SQLDeliveryStore, Store):
         if sqlite and self.durable_inputs:
             database = Path(self.engine.url.database).resolve()
             self._execution_directory = database.parent / '.cota' / 'executors' / digest(str(database))
+
+    def close(self):
+        self.engine.dispose()
 
     @staticmethod
     def _create_database(engine, db):

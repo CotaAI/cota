@@ -3,9 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-import yaml
-
-from cota.policy.catalog import _StrictLoader
+from cota.yaml_io import read_yaml
 
 SCHEMA_VERSION = 1
 
@@ -13,13 +11,6 @@ SCHEMA_VERSION = 1
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(',', ':')).encode()).hexdigest()
-
-
-def read_yaml(path):
-    try:
-        return yaml.load(Path(path).read_text(encoding='utf-8'), Loader=_StrictLoader)
-    except yaml.YAMLError as error:
-        raise ValueError(f'Invalid YAML: {path}') from error
 
 
 def text(value):
