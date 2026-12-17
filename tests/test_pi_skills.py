@@ -33,9 +33,9 @@ async def test_active_skill_is_only_a_serialized_trace_label(mock_agent):
     dst.append_event(UserUtterEvent('hello'))
     store = MemoryStore()
     runtime = PiAgentRuntime(mock_agent, dst, 'trace', checkpoint=store.save)
-    with_label = runtime._get_tools_schema()
+    with_label = runtime._tools.schemas()
     empty = PiAgentRuntime(mock_agent, DST('empty', mock_agent), 'empty')
-    assert empty._get_tools_schema() == with_label
+    assert empty._tools.schemas() == with_label
     await runtime.run()
     assert dst.active_skill == 'SearchWeb'
     system = mock_agent._llm_mock.generate_chat.call_args.kwargs['messages'][0]['content']

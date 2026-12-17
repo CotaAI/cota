@@ -127,19 +127,25 @@ async def test_ineligible_turn_does_not_offer_scheduler(mock_agent, session, sen
     assert 'schedule' not in schemas(mock_agent)
 
 
-async def test_schedule_permission_can_be_revoked_after_model_preparation(mock_agent):
+@pytest.mark.parametrize('change', ['permission', 'scheduler'])
+async def test_schedule_binding_is_checked_after_model_preparation(mock_agent, change):
     enable_scheduler(mock_agent)
+    original = mock_agent.scheduler
 
     async def revoke(**kwargs):
         if mock_agent._llm_mock.generate_chat.await_count == 1:
             assert 'schedule' in {t['function']['name'] for t in kwargs['tools']}
-            mock_agent.get_tool_registry().set_policy(ToolPolicy(allow=['group:all']))
+            if change == 'permission':
+                mock_agent.get_tool_registry().set_policy(ToolPolicy(allow=['group:all']))
+            else:
+                enable_scheduler(mock_agent)
             return {'tool_calls': [call('schedule', {'action': 'cancel', 'job_id': 'j'})]}
         return {'content': 'done'}
 
     mock_agent._llm_mock.generate_chat.side_effect = revoke
     processor = Processor(mock_agent, MemoryStore())
     await processor.handle_inbound_message(InboundMessage('application', 'alice', 'room', 'cancel'))
+    original.manage.assert_not_called()
     mock_agent.scheduler.manage.assert_not_called()
     assert next(e for e in processor.dst.events if e.type == 'tool_result').payload['status'] == 'blocked'
 

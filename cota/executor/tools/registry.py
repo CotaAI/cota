@@ -4,6 +4,7 @@ Optional Python/process adapters only. Shipped HTTP is a Pi AgentTool.
 Access policy also applies to that externally defined tool.
 """
 
+from copy import deepcopy
 import logging
 import asyncio
 from typing import Dict, Optional, List, Set
@@ -144,6 +145,14 @@ class ToolRegistry:
             unknown = referenced - (self._tools.keys() | RUNTIME_TOOLS)
             if unknown:
                 raise ValueError(f'Unknown configured tools: {", ".join(sorted(unknown))}')
+
+    def for_execution(self, user_id: Optional[str]) -> "ToolRegistry":
+        """Bind tools and freeze the initial policy without taking ownership of clients."""
+        self.validate()
+        bound = ToolRegistry()
+        bound._policy = deepcopy(self._policy)
+        bound._tools = {tool.name: tool.for_execution(user_id) for tool in self.list_tools()}
+        return bound
 
     def get(self, name: str) -> Optional[Tool]:
         """Get tool by name."""

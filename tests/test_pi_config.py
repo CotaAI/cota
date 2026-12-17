@@ -22,18 +22,45 @@ def test_empty_allow_list_does_not_grant_all_tools(mock_agent):
     assert not policy.is_allowed('lookup')
 
 
+async def test_in_place_policy_changes_can_revoke_but_not_expand_a_turn(mock_agent):
+    policy = ToolPolicy(deny=['web_fetch'])
+    mock_agent.get_tool_registry().set_policy(policy)
+    dst = DST('s', mock_agent)
+    runtime = PiAgentRuntime(mock_agent, dst, 's')
+    payload = {'extensionTools': [{'function': {'name': 'web_fetch'}}]}
+    policy.deny.clear()
+    assert (await runtime._prepare(payload))['tools'] == []
+    fresh = PiAgentRuntime(mock_agent, dst, 's')
+    assert (await fresh._prepare(payload))['tools'] == payload['extensionTools']
+    policy.deny.add('web_fetch')
+    assert (await fresh._prepare(payload))['tools'] == []
+
+
+@pytest.mark.parametrize('key, names', [
+    ('nativeTools', ['bash']),
+    ('extensionTools', ['schedule']),
+    ('extensionTools', ['web_fetch', 'web_fetch']),
+])
+async def test_rejects_worker_schemas_outside_bound_tools(mock_agent, key, names):
+    runtime = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')
+    payload = {key: [{'function': {'name': name}} for name in names]}
+    with pytest.raises(ValueError, match='Pi .*tool'):
+        await runtime._prepare(payload)
+
+
 def test_bot_tool_policy_is_independent_of_skill_trace(mock_agent):
     mock_agent._tool_registry.set_policy(ToolPolicy(deny=['web_fetch']))
     dst = DST('s', mock_agent)
     rt = PiAgentRuntime(agent=mock_agent, dst=dst, session_id='s')
-    schemas = rt._get_tools_schema()
+    extensions = [{'function': {'name': 'web_fetch'}}]
+    schemas = rt._tools.schemas(extension_tools=extensions)
     assert 'web_fetch' not in [s['function']['name'] for s in schemas]
     for label in ('SearchWeb', 'unknown'):
         dst.append_event(Event('run_started', {}, run_id=f'read-{label}'))
         dst.append_event(skill_result(label))
-        assert rt._get_tools_schema() == schemas
+        assert rt._tools.schemas(extension_tools=extensions) == schemas
         dst.append_event(Event('run_finished', {'status': 'completed'}))
-        assert rt._get_tools_schema() == schemas
+        assert rt._tools.schemas(extension_tools=extensions) == schemas
 
 
 

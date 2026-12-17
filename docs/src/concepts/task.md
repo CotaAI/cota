@@ -16,6 +16,6 @@ Policy 的业务标注使用 `policies` 列表，每条以 `name` 命名、以 `
 
 当前配置没有旧 `Task` / `task.yml` DAG 编排接口。跨 Agent 的依赖、失败恢复和结果汇总需要由应用层显式管理。
 
-实现入口：`cota/runtime/pi_runtime.py`、`cota/policy/catalog.py`、`cota/executor/scheduler/service.py`。
+可从 `cota/runtime/pi_runtime.py` 查看执行过程，从 `cota/policy/catalog.py` 查看案例加载。聊天定时任务从 `cota/executor/scheduler/tool.py` 进入，由同目录的 `backend.py` 记录触发时间，`application.py` 提交执行并核对回执。
 
 相关文档：[Skill Policy](skill-policy.md) · [执行流程](execution-flow.md) · [Scheduler](../components/scheduler.md) · [Application](../deployment/application.md)

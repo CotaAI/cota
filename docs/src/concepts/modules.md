@@ -7,6 +7,8 @@
 | CLI | `cota/__main__.py`、`cota/cli/` | `main.py` 注册和分发命令，`init.py`、`shell.py`、`run.py` 分别负责初始化、交互终端和服务启动 |
 | Agent | `cota/agent.py`、`config.py` | 加载 Bot 配置、检索索引，持有模型、工具、Store 和用户记忆；不等同于 Pi Agent |
 | Application | `cota/application.py` | 管理应用生命周期，校验输入，协调单聊、群聊和定时任务 |
+| BotScheduler / ScheduledRuns | `cota/executor/scheduler/backend.py`、`application.py`、`tool.py` | 接收对话中的任务指令，持久化每次触发，通过 Application 提交独立会话并核对回执 |
+| SchedulerService | `cota/executor/scheduler/service.py`、`store.py`、`timing.py` | 管理独立的 Python 回调和本地预检查，与 BotScheduler 共用 timing.py 的时间规则 |
 | Submission / 会话查询 | `cota/app/submission.py`、`cota/conversation.py` | 等待单次提交的回执与回复，按事件序号分页查询公开消息 |
 | 输入恢复与回复路由 | `cota/app/recovery.py`、`cota/app/routing.py` | 将已接收但未开始的单聊消息按序入队，按原始会话和渠道账号绑定回复目标 |
 | InboundMessage / OutboundMessage | `cota/channels/events.py` | 渠道无关的输入身份、会话、消息 ID 与输出路由 |
@@ -14,7 +16,8 @@
 | TurnQueue | `cota/channels/turns.py` | 维护各会话的执行顺序，优先调度明确请求，只允许移除仍在排队的后台任务 |
 | GroupConversation / ParticipationJudge | `cota/group.py`、`participation.py` | 普通群消息记录、@ 响应、主动参与节流与过期判断 |
 | Processor | `cota/processor.py` | 区分独立输入与已入库输入，为每轮执行准备对话上下文、保存方式和回复渠道 |
-| PiAgentRuntime / PiBridge | `cota/runtime/pi_runtime.py`、`pi_bridge.py`、`execution.py` | Python 协调与 JSONL 桥；准备上下文投影、执行授权与本机运行归属 |
+| PiAgentRuntime / PiBridge | `cota/runtime/pi_runtime.py`、`pi_bridge.py`、`execution.py` | 协调单轮执行、上下文投影、事件提交、JSONL 通信与本机运行归属 |
+| TurnTools | `cota/runtime/pi_tools.py` | 绑定当前输入的调度和发送能力，校验 Pi 工具清单，生成工具声明及执行前授权 |
 | Pi worker | `cota/runtime/pi/` | 官方 Agent Core 循环；复用 coding-agent 的 Skill loader 与八个官方工具工厂 |
 | DST | `cota/dst.py` | `apply_event()` 驱动状态和上下文投影；记录运行中的事实，不替代存储后端 |
 | Event / Trace | `cota/events/`、`trace.py`、`runtime/pi_trace.py` | 稳定事实契约、来源关联与按 run 聚合；无独立 Action 层 |

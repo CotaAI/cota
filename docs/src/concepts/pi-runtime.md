@@ -49,9 +49,11 @@ COTA_RUNTIME_DIR="$PWD/.build/pi-runtime" python -m build
 | 本轮暂态消息 | 事件投影、快照、历史恢复 |
 | 调用 `prepareRequest`，组装当前工作上下文 | 从已提交 DST 生成请求投影与工具 schema |
 
+每轮启动时，`ToolRegistry.for_execution()` 绑定用户并复制工具策略。`TurnTools` 在准备请求和执行工具时，取本轮初始策略与 Bot 当前策略共同允许的范围。举例来说，模型请求发出后撤销 `schedule`，即使模型已经看到该工具，调用也会被拦截。原先禁用的工具要到下一轮才能获得授权。Pi 原生工具的可用范围由执行环境决定。
+
 工具以顺序模式执行。Pi 的 `beforeToolCall` 钩子让 Cota 在副作用前保存校验后的参数；checkpoint 失败不会获得确认。
 
-Pi 1.4 区分可执行工具和供应商工具声明：`AgentContext.tools` 绑定执行器，provider 从 system 消息的 `toolsAdded` / `toolsRemoved` 解析模型可调用的能力。Cota 的 `prepareRequest` 使用 Pi 的 `createInitialSystemMessage` 和 `toToolDeclaration` 声明当前完整工具集合，避免只保留 prompt 文字却丢失实际 tools。工具声明按名称排序；权限变化仍在下一请求生效，不能为缓存沿用被撤销的能力。
+Pi 1.4 区分可执行工具和供应商工具声明：`AgentContext.tools` 绑定执行器，provider 从 system 消息的 `toolsAdded` / `toolsRemoved` 解析模型可调用的能力。Cota 的 `prepareRequest` 使用 Pi 的 `createInitialSystemMessage` 和 `toToolDeclaration` 声明当前完整工具集合，避免只保留 prompt 文字却丢失实际 tools。工具声明按名称排序，每次请求都会重新核对可用范围。
 
 ## 稳定 system 与本次请求指导
 
@@ -148,6 +150,6 @@ Cota 的 Pi 适配层按 `max_iterations` 跟踪决策预算；普通请求不�
 
 运行记录查看 Cota Store / Trace；原始模型请求诊断属于单独的 debug 数据，不应把 Pi 目录当会话数据库。
 
-实现入口：`cota/runtime/pi_bridge.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi_images.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi/model.mjs`、`cota/runtime/pi_models.py`、`cota/runtime/pi/skills.mjs`、`cota/runtime/pi/tools.mjs`、`cota/runtime/pi_distribution.py`。
+实现入口：`cota/runtime/pi_bridge.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi_tools.py`、`cota/runtime/pi_images.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi/model.mjs`、`cota/runtime/pi_models.py`、`cota/runtime/pi/skills.mjs`、`cota/runtime/pi/tools.mjs`、`cota/runtime/pi_distribution.py`。
 
 相关文档：[执行流程](execution-flow.md) · [DST](dst.md) · [Skills](../skills/overview.md) · [Tool 适配](tool-adapters.md)
