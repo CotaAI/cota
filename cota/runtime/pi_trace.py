@@ -89,10 +89,8 @@ class PiTraceRecorder:
             await self.save_debug(event.payload['llm']['request_id'], diagnostic)
 
     def tool_source(self, call_id, tool=None):
-        event = next((e for e in reversed(self.dst.events) if e.type == 'tool_started'
-                      and e.run_id == self.dst.execution.get('run_id')
-                      and e.payload['tool_call_id'] == call_id and (tool is None or e.tool == tool)), None)
-        if event is None:
+        event = self.dst.tool_event(call_id, 'tool_started')
+        if event is None or (tool is not None and event.tool != tool):
             raise ValueError('Tool operation requires its tool_started source')
         return event.event_id
 
@@ -131,8 +129,7 @@ class PiTraceRecorder:
         return result
 
     def require_started(self, call_id, tool, arguments):
-        start = next((e for e in reversed(self.dst.events) if e.type == 'tool_started'
-                      and e.run_id == self.dst.execution.get('run_id') and e.payload['tool_call_id'] == call_id), None)
+        start = self.dst.tool_event(call_id, 'tool_started')
         if start is None or start.tool != tool or not _same(start.payload['arguments'], arguments):
             raise ValueError('Tool result requires its matching tool_started')
         return start
@@ -170,14 +167,10 @@ class PiTraceRecorder:
             return event
         if kind == 'tool_execution_end':
             call_id = event['toolCallId']
-            start = next((item for item in reversed(self.dst.events)
-                          if item.run_id == self.dst.execution['run_id'] and item.type == 'tool_started'
-                          and item.payload['tool_call_id'] == call_id), None)
+            start = self.dst.tool_event(call_id, 'tool_started')
             if start is None or start.tool != event['toolName']:
                 raise ValueError('Pi tool end requires its matching tool start')
-            result = next((item for item in reversed(self.dst.events)
-                           if item.run_id == self.dst.execution['run_id'] and item.type == 'tool_result'
-                           and item.payload['tool_call_id'] == call_id), None)
+            result = self.dst.tool_event(call_id, 'tool_result')
             model_result = {**event['result'], 'isError': bool(event.get('isError'))}
             if result:
                 # Pi acknowledges the same result. Never rewrite an already

@@ -41,10 +41,9 @@ class ExecutionMixin:
             return
         from cota.runtime.pi_runtime import RunInProgress
         run_id = dst.execution['run_id']
-        start = next(event for event in reversed(dst.events)
-                     if event.type == 'run_started' and event.run_id == run_id)
+        start = dst.execution_start
         with self.execution_guard(dst.session_id) as guard:
-            if guard is None or start.payload.get('executor') != guard.identity:
+            if guard is None or start is None or start.payload.get('executor') != guard.identity:
                 raise RunInProgress('Previous executor ownership cannot be verified locally; '
                                     'reconcile its executor before submitting new input')
             dst.append_event(Event('run_finished', {'status': 'interrupted', 'error_type': 'ExecutorExited'},

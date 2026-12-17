@@ -1,6 +1,8 @@
 """Deterministic model-context projection. No model, tool or filesystem I/O."""
 import json
 
+from .immutable import insert_frozen
+
 
 def assistant_message(response, timestamp):
     """Normalize exactly the message consumed by the Pi bridge."""
@@ -106,7 +108,7 @@ def apply_context(messages, event, *, active_run, trigger_event=None, deferred_i
         if ctx and ctx.get('mode') == 'summary':
             message['cotaContextSummary'] = ctx['summary']
     elif kind == 'run_finished':
-        return [{k: v for k, v in m.items() if k != 'cotaDeferred'}
+        return [{k: v for k, v in m.items() if k != 'cotaDeferred'} if 'cotaDeferred' in m else m
                 for m in finish_context(messages, event)]
     elif kind == 'context_compaction':
         ids = p['replaced_message_ids']
@@ -121,11 +123,12 @@ def apply_context(messages, event, *, active_run, trigger_event=None, deferred_i
     message.update(timestamp=int(event.timestamp * 1000), cotaEventId=event.event_id)
     if event.run_id and kind != 'user_utter':
         message['cotaRunId'] = event.run_id
+    # Deferred inputs form a suffix. Insert active-run observations before it.
+    position = len(messages)
     if kind != 'user_utter' and active_run:
-        immediate = [m for m in messages if not m.get('cotaDeferred')]
-        deferred = [m for m in messages if m.get('cotaDeferred')]
-        return immediate + [message] + deferred
-    return messages + [message]
+        while position and messages[position - 1].get('cotaDeferred'):
+            position -= 1
+    return insert_frozen(messages, position, message)
 
 
 def finish_context(messages, event):

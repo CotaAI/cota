@@ -15,24 +15,30 @@ logger = logging.getLogger(__name__)
 
 def execution_view(canonical, trigger_id):
     """Freeze visible user input while retaining completed earlier executions."""
-    trigger = next(e for e in canonical.events if e.event_id == trigger_id)
-    cutoff = trigger
+    trigger = canonical.get_event(trigger_id)
+    if trigger is None or trigger.type != 'user_utter':
+        raise ValueError('Execution requires a recorded user input')
+    latest = canonical.latest_user_event
+    if trigger_id == latest.event_id:
+        return canonical.fork_execution(), trigger.sequence, trigger_id
+
+    # A retry after a newer run must retain that run's causal inputs.
     by_id = {e.event_id: e for e in canonical.events}
     if any(by_id.get(e.payload.get(key), trigger).sequence > trigger.sequence
-           for e in canonical.events if e.type == 'run_started'
+           for e in by_id.values() if e.type == 'run_started'
            for key in ('input_event_id', 'context_input_id')):
-        # A rejected/unscheduled old mention may be explicitly retried after a
-        # newer run. Keep that run's causal inputs; freeze a fresh context now.
-        cutoff = canonical.latest_user_event
+        return canonical.fork_execution(), latest.sequence, latest.event_id
+
+    # Earlier queued inputs must not see messages that arrived after them.
     facts = []
-    for event in canonical.events:
-        if event.type == 'user_utter' and event.sequence > cutoff.sequence:
+    for event in by_id.values():
+        if event.type == 'user_utter' and event.sequence > trigger.sequence:
             continue
         raw = event.as_dict()
         raw['sequence'] = len(facts) + 1
         facts.append(raw)
     return DST.from_events(canonical.session_id, facts, agent=canonical.agent,
-                           run_metadata=canonical.run_metadata), cutoff.sequence, cutoff.event_id
+                           run_metadata=canonical.run_metadata), trigger.sequence, trigger_id
 
 
 async def validate_session_mode(store, session_id, mode):
@@ -176,7 +182,7 @@ class GroupConversation:
             return False
         if self.application.runner.has_foreground(tracker.session_id):
             return False
-        last_reply = next((e for e in reversed(tracker.events) if e.type == 'bot_utter'), None)
+        last_reply = tracker.latest_bot_event
         return not last_reply or time.time() - last_reply.timestamp >= self.cooldown_seconds
 
     async def _consider(self, sid, slot):

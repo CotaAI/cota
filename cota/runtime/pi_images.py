@@ -31,7 +31,7 @@ class ContextImages:
                 'mimeType': mime, 'size': size}
 
     def _sync(self):
-        deferred = {m['cotaEventId'] for m in self.dst.context_messages if m.get('cotaDeferred')}
+        deferred = self.dst.deferred_input_ids()
         events = self.dst.events
         for event in [*self._pending.values(), *events[self._cursor:]]:
             if event.event_id in deferred:

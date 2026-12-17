@@ -47,8 +47,7 @@ def _capabilities(skills, tools):
 
 def _transcript(tracker):
     """Bound complete JSON values, keeping speaker attribution and latest input."""
-    utterances = [event for event in tracker.events if event.type in ('user_utter', 'bot_utter')]
-    recent = utterances[-24:]
+    recent = list(tracker.utterances[-24:])
     latest_user = tracker.latest_user_event
     if latest_user is not None and latest_user not in recent:
         recent = [latest_user] + recent[-23:]

@@ -243,15 +243,10 @@ class PiRequests:
                     else self._trace.observe(event, delegation=delegation))
         acknowledgement = {}
         if recorded is not None and recorded.payload.get('llm'):
-            acknowledgement['assistantMessage'] = next(
-                m for m in reversed(self.dst.context_messages) if m['cotaEventId'] == recorded.event_id)
+            acknowledgement['assistantMessage'] = self.dst.context_message(recorded.event_id)
         if event['type'] == 'message_end' and message.get('role') == 'toolResult':
-            result = next((e for e in reversed(self.dst.events)
-                           if e.type == 'tool_result'
-                           and e.run_id == self.dst.execution['run_id']
-                           and e.payload['tool_call_id'] == message.get('toolCallId')
-                           and e.tool == message.get('toolName')), None)
-            if result:
+            result = self.dst.tool_event(message.get('toolCallId'), 'tool_result')
+            if result and result.tool == message.get('toolName'):
                 acknowledgement = {
                     'messageId': result.event_id, 'resultEventId': result.event_id,
                     'timestamp': int(result.timestamp * 1000), 'runId': result.run_id,

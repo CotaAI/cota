@@ -20,8 +20,7 @@ _WorksheetDumper.add_representer(str, _string)
 
 
 def export_worksheet(dst):
-    return dialogue_worksheet(dst.session_id, ((e.type, e.payload) for e in dst.events
-                                              if e.type in ('user_utter', 'bot_utter')))
+    return dialogue_worksheet(dst.session_id, ((e.type, e.payload) for e in dst.utterances))
 
 
 def dialogue_worksheet(session_id, utterances):

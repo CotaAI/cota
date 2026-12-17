@@ -47,7 +47,7 @@ class ScheduleTool(Tool):
         if (not event_id or session_id != dst.session_id or is_delegated_session(session_id)
                 or is_scheduled_session(session_id)):
             return None
-        event = next((e for e in reversed(dst.events) if e.event_id == event_id), None)
+        event = dst.get_event(event_id)
         if event is None or event.type != EventType.USER_UTTER:
             return None
         meta = event.metadata

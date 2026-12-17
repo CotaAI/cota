@@ -8,12 +8,15 @@ revisions are injected separately; replay never performs external operations.
 import json
 import re
 import logging
-import hashlib
 from copy import deepcopy
 from typing import Text, List, Dict, Any, Optional, TYPE_CHECKING
 
+from cota.config import PROMPT_VARIABLES
 from cota.events import Event, EventType
+from cota.events.utils.context import apply_context, user_content
+from cota.events.utils.history import EventHistory, EventJournal, digest, persisted_events
 from cota.events.utils.immutable import freeze_json
+from cota.events.utils.references import CALL_TYPES
 from cota.run_metadata import RunMetadataConflict, validate_run_metadata, validate_run_metadata_for_ids
 
 if TYPE_CHECKING:
@@ -37,10 +40,7 @@ class DST:
         self.agent = agent
 
         self._user_id = None
-        self._events = ()
-        self._run_ids = set()
-        self._event_ids = set()
-        self._event_map = {}
+        self._events = EventJournal()
         self._latest_user_event = None
         self._latest_bot_event = None
         self._user_context = {}
@@ -52,11 +52,6 @@ class DST:
         # Store metadata, not conversation state. Never used by the reducer.
         self.revision = 0
         self._run_metadata = {}
-        # Canonical JSON-array hashes are advanced once at the reducer boundary.
-        # They retain the existing on-disk digest format, without re-reading old
-        # payloads (which may contain images) on every checkpoint.
-        self._event_hasher = hashlib.sha256(b'[')
-        self._event_hashes = [self._event_hasher.copy()]
         self._persisted_sequence = 0
         self._snapshot_sequence = 0
         self._seal_state()
@@ -65,8 +60,24 @@ class DST:
 
     @property
     def events(self):
-        from cota.events.utils.history import EventHistory
         return EventHistory(self._events)
+
+    @property
+    def utterances(self):
+        """Detached user and bot messages in conversation order, without tool evidence."""
+        return EventHistory(self._events.refs.utterances)
+
+    def get_event(self, event_id) -> Optional[Event]:
+        return deepcopy(self._events.refs.by_id.get(event_id))
+
+    def tool_event(self, call_id, phase) -> Optional[Event]:
+        """Look up one phase of a call in this execution, never a previous run."""
+        if phase not in CALL_TYPES:
+            raise ValueError('Expected tool_started or tool_result')
+        run_id = self._execution.get('run_id')
+        if not run_id:
+            return None
+        return deepcopy(self._events.refs.calls.get((run_id, call_id, phase)))
 
     @property
     def run_metadata(self):
@@ -89,8 +100,7 @@ class DST:
 
     def merge_run_metadata(self, metadata):
         """Add provenance atomically, accepting identical entries on retry."""
-        from cota.store.snapshots import digest
-        candidate = validate_run_metadata_for_ids(metadata, self._run_ids)
+        candidate = validate_run_metadata_for_ids(metadata, self._events.refs.runs)
         for run_id, data in candidate.items():
             if run_id in self._run_metadata and digest(self._run_metadata[run_id]) != digest(data):
                 raise RunMetadataConflict(run_id)
@@ -103,9 +113,14 @@ class DST:
         return deepcopy(self._latest_user_event)
 
     @property
+    def execution_start(self) -> Optional[Event]:
+        """The start fact of the current run, including its original executor binding."""
+        return deepcopy(self._events.refs.runs.get(self._execution.get('run_id')))
+
+    @property
     def execution_input(self) -> Optional[Event]:
         """Detached input referenced by run_started, including a late retry."""
-        return deepcopy(self._event_map.get(self._execution.get('input_event_id')))
+        return self.get_event(self._execution.get('input_event_id'))
 
     @property
     def latest_bot_event(self):
@@ -113,7 +128,7 @@ class DST:
 
     def reply_metadata(self, source, *, input_event_id=None, **fields):
         """Route a live reply using its triggering input, even when newer inputs are visible."""
-        trigger = self._event_map.get(input_event_id or self._execution.get('input_event_id'))
+        trigger = self._events.refs.by_id.get(input_event_id or self._execution.get('input_event_id'))
         if trigger is not None and (route := trigger.metadata.get('channel_metadata')):
             fields['channel_metadata'] = deepcopy(route)
         return {'source': source, **fields}
@@ -121,11 +136,11 @@ class DST:
     def send_message_chat_id(self, event_id):
         """Return a destination only for a reply linked to its send_message call."""
         from cota.inputs import is_scheduled_session
-        reply = self._event_map.get(event_id)
+        reply = self._events.refs.by_id.get(event_id)
         if (reply is None or reply.type != EventType.BOT_UTTER or reply.metadata.get('source') != 'tool'
                 or 'send_target' not in reply.metadata or is_scheduled_session(self.session_id)):
             return None
-        owner = self._event_map.get(reply.payload.get('tool_event_id'))
+        owner = self._events.refs.by_id.get(reply.payload.get('tool_event_id'))
         if (owner is None or owner.type != EventType.TOOL_STARTED or owner.tool != 'send_message'
                 or owner.run_id != reply.run_id):
             return None
@@ -167,6 +182,16 @@ class DST:
         """Derived conversation context; current request instructions are not persisted here."""
         return deepcopy(self._context_messages)
 
+    def context_message(self, event_id):
+        """Copy only the projected message acknowledged by Pi."""
+        for message in reversed(self._context_messages):
+            if message['cotaEventId'] == event_id:
+                return deepcopy(message)
+        raise ValueError(f'No projected message for event {event_id}')
+
+    def deferred_input_ids(self):
+        return {m['cotaEventId'] for m in self._context_messages if m.get('cotaDeferred')}
+
     def append_event(self, event: Event) -> None:
         """Complete live-event metadata, then use exactly the replay reducer."""
         if event.type != EventType.USER_UTTER and event.run_id is None:
@@ -177,7 +202,7 @@ class DST:
         current = self._execution.get('run_id')
         status = self._execution.get('status')
         if event.type == EventType.RUN_STARTED:
-            if not event.run_id or event.run_id in self._run_ids:
+            if not event.run_id or event.run_id in self._events.refs.runs:
                 raise ValueError('run_started requires a new, nonempty run_id')
             if status == 'running':
                 raise ValueError('Current execution is still running')
@@ -193,34 +218,38 @@ class DST:
         replay never reads the wall clock, calls tools or refreshes user memory.
         """
         self._check_state()
-        event.validate()
-        if event.event_id in self._event_ids:
-            raise ValueError(f'duplicate event_id: {event.event_id}')
-        expected = len(self._events) + 1
-        if event.sequence not in (None, 0, expected):
-            raise ValueError(f'Expected event sequence {expected}')
-        from cota.trace import validate_event_references
-        validate_event_references(event, self._events, event_map=self._event_map)
-        self._validate_transition(event)
-        event.sequence = expected
-        fact = event._frozen_copy()
-        p, kind = fact.payload, fact.type
+        fact = self._events.prepare(event)
+        self._validate_transition(fact)
         current_run = self._execution.get('run_id')
-        # Late/foreign run observations are facts for Trace, never commands to
-        # the currently executing run. Unbound observations are also trace-only.
-        projects_execution = current_run is not None and fact.run_id == current_run
-        running = self._execution.get('status') in (None, 'running')
-        projects_tool = projects_execution and running
-        from cota.events.utils.context import apply_context
-        trigger_event = self._event_map.get(p.get('input_event_id')) if kind == EventType.RUN_STARTED else None
-        deferred_ids = set()
-        if kind == EventType.RUN_STARTED and (p.get('mode') == 'group' or p.get('context_input_id')):
-            cutoff_id = p.get('context_input_id', p['input_event_id'])
-            cutoff = self._event_map[cutoff_id].sequence
-            deferred_ids = {e.event_id for e in self._events
-                            if e.type == EventType.USER_UTTER and e.sequence > cutoff}
-        context = apply_context(self._context_messages, fact, active_run=current_run if running else None,
-                                trigger_event=trigger_event, deferred_input_ids=deferred_ids)
+        active_run = current_run if self._execution.get('status') in (None, 'running') else None
+        context = self._project_context(fact, active_run)
+        self._events.append(event, prepared=fact)
+        self._reduce(fact, active_run)
+        self._context_messages = context
+        if self._created_at is None:
+            self._created_at = fact.timestamp
+        self._updated_at = fact.timestamp
+        self._seal_state()
+
+    def _project_context(self, fact, active_run):
+        """A late retry uses the original input chronology even after compaction."""
+        trigger = None
+        deferred = set()
+        p = fact.payload
+        if fact.type == EventType.RUN_STARTED and (p.get('mode') == 'group' or p.get('context_input_id')):
+            inputs = self._events.refs.by_id
+            trigger = inputs.get(p.get('input_event_id'))
+            if trigger is None:
+                raise ValueError('Group trigger must reference a user message')
+            cutoff = inputs[p.get('context_input_id') or trigger.event_id].sequence
+            deferred = {e.event_id for e in self._events[cutoff:] if e.type == EventType.USER_UTTER}
+        return freeze_json(apply_context(self._context_messages, fact, active_run=active_run,
+                                         trigger_event=trigger, deferred_input_ids=deferred))
+
+    def _reduce(self, fact, active_run):
+        """Late tool observations remain trace facts without reopening an execution."""
+        p, kind = fact.payload, fact.type
+        projects_tool = active_run is not None and fact.run_id == active_run
         if kind == EventType.USER_CONTEXT_UPDATED:
             self._user_id = p['user_id']
             self._user_context = deepcopy(p['context'])
@@ -232,11 +261,10 @@ class DST:
                 **({key: p[key] for key in ('mode', 'reason', 'context_through', 'context_input_id') if key in p}),
                 'pending_tools': {},
             }
-        elif kind == EventType.RUN_FINISHED and projects_execution:
+        elif kind == EventType.RUN_FINISHED and fact.run_id and fact.run_id == self._execution.get('run_id'):
             self._execution['status'] = p['status']
-            for key in ('error_type',):
-                if key in p:
-                    self._execution[key] = deepcopy(p[key])
+            if 'error_type' in p:
+                self._execution['error_type'] = p['error_type']
         elif kind == EventType.TOOL_STARTED and projects_tool:
             self._execution.setdefault('pending_tools', {})[p['tool_call_id']] = {
                 'name': p['tool'], 'arguments': deepcopy(p['arguments'])}
@@ -250,46 +278,30 @@ class DST:
             self._latest_user_event = fact
         elif kind == EventType.BOT_UTTER:
             self._latest_bot_event = fact
-        self._context_messages = freeze_json(context)
-        self._events += (fact,)
-        self._event_ids.add(fact.event_id)
-        self._event_map[fact.event_id] = fact
-        if kind == EventType.RUN_STARTED:
-            self._run_ids.add(fact.run_id)
-        self._hash_fact(fact)
-        if self._created_at is None:
-            self._created_at = fact.timestamp
-        self._updated_at = fact.timestamp
-        self._seal_state()
-
-    def _hash_fact(self, event):
-        if len(self._event_hashes) > 1:
-            self._event_hasher.update(b',')
-        self._event_hasher.update(json.dumps(event.as_dict(), sort_keys=True, ensure_ascii=False,
-                                            allow_nan=False, separators=(',', ':')).encode())
-        self._event_hashes.append(self._event_hasher.copy())
 
     def event_hash(self, sequence=None):
         """Digest of an already validated immutable prefix; no history scan."""
-        sequence = len(self._events) if sequence is None else sequence
-        if type(sequence) is not int or not 0 <= sequence < len(self._event_hashes):
-            raise ValueError('Cannot edit or delete persisted event facts')
-        hasher = self._event_hashes[sequence].copy()
-        hasher.update(b']')
-        return hasher.hexdigest()
+        return self._events.digest(sequence)
 
     def _seal_state(self):
-        from cota.store.snapshots import digest
         self._state_seal = digest(self._state_values(context=False))
         self._context_seal = self._context_messages
-        self._history_seal = self._events
+        self._history_seal = self.event_hash()
 
     def _check_state(self):
-        from cota.store.snapshots import digest
         if (self._state_seal != digest(self._state_values(context=False))
                 or self._context_seal is not self._context_messages
-                or self._history_seal is not self._events):
+                or self._history_seal != self.event_hash()):
             raise ValueError('DST state must be produced by events; use state mutation APIs')
+
+    def fork_execution(self):
+        """Isolate one turn from later inputs. Store cursors belong to the canonical DST."""
+        self._check_state()
+        branch = DST(self.session_id, self.agent)
+        branch._events = self._events.fork()
+        branch.merge_run_metadata(self._run_metadata)
+        branch._load_state(self._state_values())
+        return branch
 
     def execution_checkpoint(self):
         """Capture a detached branch before Store waits for its session lock."""
@@ -315,13 +327,12 @@ class DST:
         validation at the persistence boundary.
         """
         self._check_state()
-        metadata = validate_run_metadata_for_ids(self._run_metadata, self._run_ids)
+        metadata = validate_run_metadata_for_ids(self._run_metadata, self._events.refs.runs)
         start = self._persisted_sequence
         return {'session_id': self.session_id, 'revision': self.revision,
                 'base_sequence': start, 'last_sequence': len(self._events),
-                'events_hash': self.event_hash(), 'prefix_hashes': self._event_hashes,
+                **self._events.write_set(start),
                 'user_id': self._user_id, 'run_metadata': metadata,
-                'events': [e.as_dict() for e in self._events[start:]],
                 'snapshot_sequence': self._snapshot_sequence}
 
     def trace(self, run_id: str) -> Dict[str, Any]:
@@ -398,133 +409,79 @@ class DST:
         """Only deterministic state: no history, agent or database revision."""
         return deepcopy(self._state_values())
 
-    @staticmethod
-    def _facts(events):
-        from cota.trace import validate_event_references
-        facts, identities = [], set()
-        for index, raw in enumerate(events, 1):
-            event = Event.from_dict(raw.as_dict() if isinstance(raw, Event) else raw)
-            if event.event_id in identities:
-                raise ValueError('duplicate event_id in persisted history')
-            if type(event.sequence) is not int or event.sequence != index:
-                raise ValueError('Invalid event sequence in persisted history')
-            validate_event_references(event, facts)
-            identities.add(event.event_id)
-            facts.append(event)
-        return facts
-
     def as_dict(self) -> Dict[Text, Any]:
-        metadata = validate_run_metadata(self._run_metadata, self._events)
-        facts = self._facts(self._events)
-        state = self.state_dict()
-        # Full detached export for existing history/trace consumers; Store does
-        # not persist this document. Physical snapshots contain state_dict only.
-        result = {'session_id': self.session_id,
-                  'run_metadata': metadata,
-                  'revision': self.revision, 'events': [e.as_dict() for e in facts],
-                  **state}
-        return result
+        """Full detached export and audit. Physical snapshots contain only state_dict."""
+        return {'session_id': self.session_id, 'revision': self.revision,
+                'run_metadata': validate_run_metadata(self._run_metadata, self._events),
+                'events': self._events.export(), **self.state_dict()}
 
     @classmethod
     def from_events(cls, session_id, events, agent=None, *, snapshot=None, revision=0, run_metadata=None):
-        metadata = validate_run_metadata(run_metadata if run_metadata is not None else {}, events)
-        facts = cls._facts(events)
         tracker = cls(session_id, agent)
-        tracker._run_metadata = metadata
-        start = 0
+        facts = persisted_events(events)
         if snapshot is not None:
-            from cota.store.snapshots import usable_snapshot
-            if usable_snapshot(snapshot, session_id, facts):
-                start = snapshot['last_sequence']
-                tracker._snapshot_sequence = start
-                state = deepcopy(snapshot['state'])
-                tracker._events = tuple(fact.freeze() for fact in facts[:start])
-                tracker._run_ids = {fact.run_id for fact in facts[:start] if fact.type == EventType.RUN_STARTED}
-                tracker._event_ids = {fact.event_id for fact in tracker._events}
-                tracker._event_map = {fact.event_id: fact for fact in tracker._events}
-                for name in ('user_id', 'user_context', 'active_skill', 'execution', 'context_messages'):
-                    setattr(tracker, '_' + name, state[name])
-                tracker._context_messages = freeze_json(tracker._context_messages)
-                tracker._created_at, tracker._updated_at = state['created_at'], state['updated_at']
-                tracker._latest_user_event = tracker._event_map.get(state['latest_user_event_id'])
-                tracker._latest_bot_event = tracker._event_map.get(state['latest_bot_event_id'])
-                for fact in facts[:start]:
-                    tracker._hash_fact(fact)
-                tracker._seal_state()
-        for event in facts[start:]:
+            facts = list(facts)
+            start = tracker._restore_snapshot(snapshot, facts)
+            facts = facts[start:]
+        for event in facts:
             tracker.apply_event(event)
+        if run_metadata is not None:
+            tracker.merge_run_metadata(run_metadata)
         tracker.revision = revision
         return tracker
 
-    @staticmethod
-    def _user_content(event):
-        from cota.events.utils.context import user_content
-        return user_content(event) if event.type == EventType.USER_UTTER else event.text
+    def _restore_snapshot(self, snapshot, facts):
+        """Rebuild the prefix once. Discard its indexes if the cache is unusable."""
+        from cota.store.snapshots import usable_snapshot
+        count = snapshot.get('last_sequence') if isinstance(snapshot, dict) else None
+        prefix = EventJournal()
+        if type(count) is int and 0 < count <= len(facts):
+            for event in facts[:count]:
+                prefix.append(event)
+        if not usable_snapshot(snapshot, self.session_id, prefix):
+            return 0
+        self._events = prefix
+        self._snapshot_sequence = len(prefix)
+        self._load_state(snapshot['state'])
+        return len(prefix)
+
+    def _load_state(self, state):
+        """Restore a validated snapshot or fork from the current frozen projection."""
+        self._user_id = state['user_id']
+        self._user_context = deepcopy(state['user_context'])
+        self._active_skill = state['active_skill']
+        self._execution = deepcopy(state['execution'])
+        self._context_messages = freeze_json(state['context_messages'])
+        self._created_at, self._updated_at = state['created_at'], state['updated_at']
+        self._latest_user_event = self._events.refs.by_id.get(state['latest_user_event_id'])
+        self._latest_bot_event = self._events.refs.by_id.get(state['latest_bot_event_id'])
+        self._seal_state()
+
+    def _business_messages(self, *, exclude=None):
+        return [{'role': 'user', 'content': user_content(e)} if e.type == EventType.USER_UTTER
+                else {'role': 'assistant', 'content': e.text}
+                for e in self._events.refs.utterances if e is not exclude]
 
     def build_history_messages(self) -> List[Dict[str, Any]]:
-        """Return business messages, excluding the last user query.
-
-        Full tool history belongs to ``context_messages``. Skill reads and
-        tool audit events must not synthesize assistant responses here.
-        """
-        last_user_idx = next(
-            (i for i in range(len(self._events) - 1, -1, -1)
-             if self._events[i].type == EventType.USER_UTTER),
-            -1,
-        )
-        messages: List[Dict[str, Any]] = []
-        for idx, event in enumerate(self._events):
-            if event.type == EventType.USER_UTTER and idx != last_user_idx:
-                messages.append({"role": "user", "content": self._user_content(event)})
-            elif event.type == EventType.BOT_UTTER:
-                messages.append({"role": "assistant", "content": self._user_content(event)})
-        return messages
+        """Business messages excluding the latest user query, even if a reply follows it."""
+        return self._business_messages(exclude=self._latest_user_event)
 
     def extract_messages(self) -> List[Dict[Text, Any]]:
-        """Extract user/bot messages for LLM context (e.g. RAG, knowledge)."""
-        messages = []
-        for e in self._events:
-            if e.type == EventType.USER_UTTER:
-                messages.append({"role": "user", "content": self._user_content(e)})
-            elif e.type == EventType.BOT_UTTER:
-                messages.append({"role": "assistant", "content": e.text})
-        return messages
-
-    # ------------------------------------------------------------------
-    # Prompt formatting
-    # ------------------------------------------------------------------
+        """All business messages. Tool evidence belongs to context_messages."""
+        return self._business_messages()
 
     def format_prompt(self, prompt: Text, append: Optional[Dict] = None) -> Text:
         if append:
             for key, value in append.items():
                 prompt = prompt.replace("{{" + key + "}}", value)
 
-        variable_names = re.findall(r"\{\{(\w+)\}\}", prompt)
-        format_dict = {
-            var_name: self.observe(var_name)
-            for var_name in variable_names
-        }
-        for key in format_dict:
-            prompt = prompt.replace("{{" + key + "}}", format_dict[key])
+        names = dict.fromkeys(re.findall(r"\{\{(\w+)\}\}", prompt))
+        for name in names:
+            prompt = prompt.replace("{{" + name + "}}", self.observe(name))
         return prompt
 
-
-    # ------------------------------------------------------------------
-    # Observe methods (for prompt template variables)
-    # ------------------------------------------------------------------
-
-    _ALLOWED_OBSERVE_METHODS = {
-        "task_description",
-        "agent_description",
-        "user_context_text",
-        "session_summary",
-        "latest_user_query",
-        "compressed_history",
-        "history_messages",
-    }
-
     def observe(self, name):
-        if name not in self._ALLOWED_OBSERVE_METHODS:
+        if name not in PROMPT_VARIABLES:
             logger.warning(
                 f"Prompt variable '{{{{{name}}}}}' is not recognized; "
                 f"returning empty string. Migrate your prompt template."
@@ -534,7 +491,7 @@ class DST:
         return method()
 
     def task_description(self):
-        return self.agent.description or ""
+        return self.agent_description()
 
     def agent_description(self):
         return self.agent.description or ""
@@ -559,15 +516,14 @@ class DST:
         parts = []
         if self.user_id:
             parts.append(f"user: {self.user_id}")
-        parts.append(f"messages: {sum(e.type in (EventType.USER_UTTER, EventType.BOT_UTTER) for e in self._events)}")
+        parts.append(f"messages: {len(self._events.refs.utterances)}")
         return " | ".join(parts)
 
     def compressed_history(self) -> str:
         """Format user and bot history without synthesizing tool responses."""
         return "\n".join(
             f"{'user' if event.type == EventType.USER_UTTER else 'bot'}: {event.text}"
-            for event in self._events
-            if event.type in (EventType.USER_UTTER, EventType.BOT_UTTER)
+            for event in self._events.refs.utterances
         )
 
     def history_messages(self) -> str:

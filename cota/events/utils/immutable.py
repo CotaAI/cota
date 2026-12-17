@@ -35,3 +35,10 @@ def freeze_json(value):
     if isinstance(value, list):
         return _Array(freeze_json(item) for item in value)
     return value
+
+
+def insert_frozen(items, position, value):
+    """Reuse the immutable prefix and freeze only the new message."""
+    result = freeze_json(items).copy()
+    result.insert(position, freeze_json(value))
+    return _Array(result)

@@ -98,16 +98,13 @@ class Event:
             self._sealed = True
         return self
 
-    def _frozen_copy(self):
+    def _frozen_copy(self, *, sequence):
         """Detached frozen fact. Caller must have validated the source event."""
         from .utils.immutable import freeze_json
-        copy = object.__new__(type(self))
-        memo = {id(self): copy}
-        for key, value in vars(self).items():
-            if key != '_sealed':
-                object.__setattr__(copy, key, deepcopy(value, memo))
-        object.__setattr__(copy, 'payload', freeze_json(copy.payload))
-        object.__setattr__(copy, '_sealed', True)
+        copy = deepcopy(self)
+        copy.sequence = sequence
+        copy.payload = freeze_json(copy.payload)
+        copy._sealed = True
         return copy
 
     def __post_init__(self):

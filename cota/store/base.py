@@ -143,13 +143,11 @@ class Store(InputAdmissionMixin, ExecutionMixin):
         count = (old or {}).get('last_sequence', 0)
         if count > data['last_sequence'] or count < data['base_sequence']:
             raise ValueError('Cannot edit or delete persisted event facts')
-        prefix = data['prefix_hashes'][count].copy()
-        prefix.update(b']')
-        if old and prefix.hexdigest() != old['events_hash']:
+        offset = count - data['base_sequence']
+        if old and data['prefix_hashes'][offset] != old['events_hash']:
             raise ValueError('Cannot edit or delete persisted event facts')
         if any(data['run_metadata'].get(run) != value for run, value in old_runs.items()):
             raise ValueError('Cannot edit or delete persisted run metadata')
-        offset = count - data['base_sequence']
         new_events = data['events'][offset:]
         if old and not new_events and data['run_metadata'] == old_runs:
             return None, None, offset

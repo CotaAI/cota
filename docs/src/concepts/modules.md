@@ -21,7 +21,8 @@
 | TurnContext | `cota/runtime/pi_context.py`、`pi_images.py` | 根据本轮输入生成提示词和工作消息，按需引用图片，校验 Pi 返回的压缩范围 |
 | TurnTools | `cota/runtime/pi_tools.py` | 绑定当前输入的调度和发送能力，校验 Pi 工具清单，生成工具声明及执行前授权 |
 | Pi worker | `cota/runtime/pi/` | 官方 Agent Core 循环；复用 coding-agent 的 Skill loader 与八个官方工具工厂 |
-| DST | `cota/dst.py` | `apply_event()` 驱动状态和上下文投影；记录运行中的事实，不替代存储后端 |
+| DST | `cota/dst.py`、`cota/events/utils/context.py` | 通过 `apply_event()` 更新会话状态和工作上下文，为单轮执行创建隔离视图 |
+| EventJournal / EventIndex | `cota/events/utils/history.py`、`references.py` | 在内存中追加不可变事件，维护前缀哈希，按事件、运行和工具调用定位事实并校验引用 |
 | Event / Trace | `cota/events/`、`trace.py`、`runtime/pi_trace.py` | 稳定事实契约、来源关联与按 run 聚合；无独立 Action 层 |
 | Store / Snapshot | `cota/store/base.py`、`memory.py`、`sql.py`、`models.py`、`snapshots.py` | 统一事件追加、历史查询和快照恢复。MemoryStore 与 SQLStore 分别实现存储，SQL 表定义集中在 models.py |
 | 输入与执行持久化 | `cota/store/admission.py`、`cota/store/execution.py`、`cota/inputs.py`、`cota/run_metadata.py` | 输入去重与回执、执行归属检查、隔离执行合并、运行资源目录校验 |

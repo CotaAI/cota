@@ -106,31 +106,12 @@ def _matches_call(event, owner):
                for b in owner.payload['llm']['message']['content'])
 
 
-def validate_carrier_references(event, events, *, event_map=None):
+def validate_carrier_links(event, by_id, commentary):
     p = event.payload
-    llm = p.get('llm')
-    if llm:
-        for previous in events:
-            old = previous.payload.get('llm')
-            if old and (old['request_id'] == llm['request_id'] or
-                        (previous.run_id == event.run_id and old['request_sequence'] == llm['request_sequence'])):
-                raise ValueError('Model request already has an assistant carrier')
-    if event.type == 'tool_started':
-        proposal = next((previous for previous in events if previous.run_id == event.run_id
-                         and previous.type == 'tool_started' and previous.payload.get('llm', {}).get('message')
-                         and any(block.get('id') == p['tool_call_id'] for block in previous.payload['llm']['message']['content']
-                                 if block['type'] == 'toolCall')), None)
-        if proposal is not None and p.get('llm_event_id') != proposal.event_id:
-            if not any(e.type == 'tool_started' and e.run_id == event.run_id
-                       and e.payload['tool_call_id'] == p['tool_call_id'] for e in events):
-                raise ValueError('A proposed tool call must reference its original assistant carrier')
     for key in ('llm_event_id', 'tool_event_id'):
         if key not in p:
             continue
-        if event_map is not None:
-            owner = event_map.get(p[key])
-        else:
-            owner = next((e for e in events if e.event_id == p[key]), None)
+        owner = by_id.get(p[key])
         if owner is None or owner.type != 'tool_started' or owner.run_id != event.run_id:
             raise ValueError(f'{key} must reference an earlier tool_started in its own run')
         if key == 'llm_event_id':
@@ -142,7 +123,7 @@ def validate_carrier_references(event, events, *, event_map=None):
                 text = '\n'.join(b['text'] for b in (message or {}).get('content', []) if b['type'] == 'text')
                 if not text or event.text != text or p.get('attachments'):
                     raise ValueError('Bot commentary must match its assistant carrier text')
-                if any(e.type == 'bot_utter' and e.payload.get('llm_event_id') == owner.event_id for e in events):
+                if owner.event_id in commentary:
                     raise ValueError('Duplicate bot commentary for assistant carrier')
         if key == 'tool_event_id' and (p.get('metadata') or {}).get('tool_call_id', owner.payload['tool_call_id']) != owner.payload['tool_call_id']:
             raise ValueError('Bot tool_call_id disagrees with its source tool event')
