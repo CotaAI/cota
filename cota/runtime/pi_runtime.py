@@ -65,7 +65,7 @@ class PiAgentRuntime:
         self.max_iterations = max_iterations
         # Transport-managed error presentation and optional Python adapter
         # bindings are separate from the deployment's tool environment.
-        self._sanitize_errors = bool(sanitize_errors)
+        self.sanitize_errors = bool(sanitize_errors)
         self._delegation = delegation
         self._group = agent.dialogue.get('mode', 'direct') == 'group'
         self._environment = getattr(agent, 'environment', ExecutionEnvironment())
@@ -101,7 +101,7 @@ class PiAgentRuntime:
         self._trace = PiTraceRecorder(dst, store=diagnostic_store)
         from cota.store import Store
         self._execution_store = diagnostic_store if isinstance(diagnostic_store, Store) else None
-        self._models = PiModelObserver(self._trace, self._checkpoint)
+        self._models = PiModelObserver(self._trace, self.checkpoint)
         self._system_prompt = ''
         self._runtime_context = ''
         self._knowledge = getattr(agent, 'knowledge', None)
@@ -304,7 +304,8 @@ class PiAgentRuntime:
     def checkpoint_failed(self):
         return self._checkpoint_failed
 
-    async def _checkpoint(self):
+    async def checkpoint(self):
+        """Commit this turn through its bound Store callback before publishing replies."""
         if self._checkpoint_failed:
             raise RuntimeError('A durable checkpoint failed; execution must stop')
         if self._checkpoint_callback:
@@ -391,7 +392,7 @@ class PiAgentRuntime:
         if self._trace.debug_enabled:
             if payload.get('executionBudget'):
                 self._trace.preparation = {'execution_budget': payload['executionBudget']}
-        await self._checkpoint()
+        await self.checkpoint()
         resources = self._images.catalog()
         if native:
             return {'systemPrompt': base, 'runtimeContext': runtime_context, 'tools': tools,
@@ -475,7 +476,7 @@ class PiAgentRuntime:
             self.dst.record_run_skills(self.dst.execution['run_id'], self._available_skills,
                                        discovery={**payload, 'tools': tools} if self._trace.debug_enabled else None,
                                        deploy=self._deploy, environment=self._environment.to_dict(), native_tools=inventory)
-            await self._checkpoint()
+            await self.checkpoint()
             return {}
         if method == 'authorize_tool':
             self._trace.require_started(payload['toolCallId'], payload['name'], payload['args'])
@@ -506,7 +507,7 @@ class PiAgentRuntime:
                         'tools': self._subagent_steps.pop(start.event_id, [])}}
             self._trace.result(payload['toolCallId'], payload['name'], payload['args'], value,
                                model_result, source='pi', resource=payload.get('resource'), debug=debug)
-            await self._checkpoint()
+            await self.checkpoint()
             return {}
         if method == 'prepare':
             return await self._prepare(payload)
@@ -529,7 +530,7 @@ class PiAgentRuntime:
                 'summary': payload['summary'], 'replaced_message_ids': ids,
                 **{k: payload[k] for k in ('reason', 'tokens_before') if k in payload},
             })
-            await self._checkpoint()
+            await self.checkpoint()
             return {'messages': self._working_context(), 'imageResources': self._images.catalog()}
         if method == 'model':
             try:
@@ -573,7 +574,7 @@ class PiAgentRuntime:
                     acknowledgement = {'messageId': result.event_id, 'timestamp': int(result.timestamp * 1000),
                                        'runId': result.run_id}
                     acknowledgement['resultEventId'] = result.event_id
-            await self._checkpoint()
+            await self.checkpoint()
             await self._trace.link_model_debug(recorded)
             return acknowledgement
         raise ValueError(f'Unknown Pi request: {method}')
@@ -645,7 +646,7 @@ class PiAgentRuntime:
             response = {'content': [{'type': 'text', 'text': reason}],
                         'details': {}, 'isError': True}
             self._trace.result(call_id, name, args, None, response, executed=False)
-            await self._checkpoint()
+            await self.checkpoint()
             return response
         if send_schema is not None:
             raw_result = await self._send_message(args, send_schema, start)
@@ -664,7 +665,7 @@ class PiAgentRuntime:
                             'details': {}, 'isError': False}
         context = self._tool_context_hint(name, args, model_result)
         self._trace.result(call_id, name, args, raw_result, model_result, context=context)
-        await self._checkpoint()
+        await self.checkpoint()
         return model_result
 
     @staticmethod
@@ -687,7 +688,7 @@ class PiAgentRuntime:
     async def run(self):
         ownership = (self._execution_store.execution_guard(self.session_id)
                      if self._execution_store is not None else nullcontext(None))
-        with ownership as guard, model_trace(self._trace, self._checkpoint):
+        with ownership as guard, model_trace(self._trace, self.checkpoint):
             self._bridge.execution_fd = guard.fd if guard is not None else None
             try:
                 return await self._run(executor=guard.identity if guard is not None else None)
@@ -722,7 +723,7 @@ class PiAgentRuntime:
             self._bind_send()
             if self.group_trigger:
                 messages = self._working_context()
-            await self._checkpoint()
+            await self.checkpoint()
             if (self._delegation is None and getattr(self.agent, 'scheduler_enabled', False)
                     and getattr(self.agent, 'scheduler', None) is not None
                     and self._tool_registry.is_allowed('schedule')):
@@ -781,7 +782,7 @@ class PiAgentRuntime:
                     status, error_type = 'failed', 'MissingReply'
             self._trace.record('run_finished', {'status': status,
                 **({'error_type': error_type} if error_type else {})})
-            await self._checkpoint()
+            await self.checkpoint()
         except BaseException as error:
             if self._stream_request_id and self._stream_callback is not None:
                 try:
@@ -813,7 +814,7 @@ class PiAgentRuntime:
                 })
                 if not self._checkpoint_failed:
                     try:
-                        await self._checkpoint()
+                        await self.checkpoint()
                     except Exception:
                         pass  # Preserve the original error; persisted running must be reconciled by its owner.
             raise

@@ -30,12 +30,12 @@ async def mixed_replies(runtime):
                                   'arguments': {'text': 'private message'}}, run_id='run')
     dst.append_event(tool)
     # Tool starts can already be on disk when the utterance is committed.
-    await runtime._checkpoint()
+    await runtime.checkpoint()
     dst.append_event(BotUtterEvent('private message', metadata=SEND_METADATA, tool_event_id=tool.event_id,
                                    run_id='run'))
     dst.append_event(BotUtterEvent('room reply', metadata=dst.reply_metadata('model')))
     dst.append_event(Event('run_finished', {'status': 'completed'}))
-    await runtime._checkpoint()
+    await runtime.checkpoint()
 
 
 def inbound():

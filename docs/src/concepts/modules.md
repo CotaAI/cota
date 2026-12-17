@@ -9,10 +9,11 @@
 | Application | `cota/application.py` | 管理应用生命周期，校验输入，协调单聊、群聊和定时任务 |
 | Submission / 会话查询 | `cota/app/submission.py`、`cota/conversation.py` | 等待单次提交的回执与回复，按事件序号分页查询公开消息 |
 | 输入恢复与回复路由 | `cota/app/recovery.py`、`cota/app/routing.py` | 将已接收但未开始的单聊消息按序入队，按原始会话和渠道账号绑定回复目标 |
-| InboundMessage / OutboundMessage | `cota/message.py` | 渠道无关的输入身份、会话、消息 ID 与输出路由 |
-| ChannelRunner / MessageBus | `cota/channels/runner.py`、`queue.py` | 同会话排队、跨会话并发、接收和调度；不编写业务提示词 |
+| InboundMessage / OutboundMessage | `cota/channels/events.py` | 渠道无关的输入身份、会话、消息 ID 与输出路由 |
+| ChannelRunner / MessageBus | `cota/channels/runner.py`、`cota/channels/queue.py` | 接收渠道消息，限制并发和待处理总量，管理任务启停及输入登记的释放 |
+| TurnQueue | `cota/channels/turns.py` | 维护各会话的执行顺序，优先调度明确请求，只允许移除仍在排队的后台任务 |
 | GroupConversation / ParticipationJudge | `cota/group.py`、`participation.py` | 普通群消息记录、@ 响应、主动参与节流与过期判断 |
-| Processor | `cota/processor.py` | 恢复会话、记录输入、绑定用户工具视图、衔接 Runtime 与回复 |
+| Processor | `cota/processor.py` | 区分独立输入与已入库输入，为每轮执行准备对话上下文、保存方式和回复渠道 |
 | PiAgentRuntime / PiBridge | `cota/runtime/pi_runtime.py`、`pi_bridge.py`、`execution.py` | Python 协调与 JSONL 桥；准备上下文投影、执行授权与本机运行归属 |
 | Pi worker | `cota/runtime/pi/` | 官方 Agent Core 循环；复用 coding-agent 的 Skill loader 与八个官方工具工厂 |
 | DST | `cota/dst.py` | `apply_event()` 驱动状态和上下文投影；记录运行中的事实，不替代存储后端 |

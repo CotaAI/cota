@@ -74,8 +74,9 @@ async def test_total_timeout_is_visible_without_turning_failure_into_completion(
     processor.dst.append_event(Event('run_started', {}, run_id='r'))
     processor.dst.append_event(Event('run_finished', {'status': 'failed', 'error_type': 'TimeoutError'}, run_id='r'))
     error = ModelCallError('provider private details', error_type='TimeoutError') if native else TimeoutError('provider private details')
-    runtime = SimpleNamespace(run=AsyncMock(side_effect=error),
-                              publish_committed=AsyncMock(), _sanitize_errors=True)
+    runtime = await processor._create_runtime('s', sanitize_errors=True)
+    runtime.run = AsyncMock(side_effect=error)
+    runtime.publish_committed = AsyncMock()
     await processor._run_runtime(runtime)
     assert processor.dst.execution['status'] == 'failed'
     assert '超时' in processor.dst.latest_bot_text()
@@ -84,6 +85,7 @@ async def test_total_timeout_is_visible_without_turning_failure_into_completion(
     public = message_record('s', processor.dst.events[-1].as_dict())
     assert public['text'] == processor.dst.latest_bot_text()
     runtime.publish_committed.assert_awaited_once()
+    assert (await processor.store.load('s')).latest_bot_text() == processor.dst.latest_bot_text()
 
 
 @pytest.mark.asyncio
@@ -120,9 +122,10 @@ async def test_failed_checkpoint_never_presents_a_new_reply_or_retries_the_commi
     processor.dst = DST('failed-checkpoint', mock_agent)
     processor.save_tracker = AsyncMock()
     runtime = SimpleNamespace(run=AsyncMock(side_effect=PiExecutionError('stopped',phase='compaction')),
-                              publish_committed=AsyncMock(), _checkpoint_failed=True)
+                              publish_committed=AsyncMock(), checkpoint=AsyncMock(), checkpoint_failed=True)
     with pytest.raises(PiExecutionError):
         await processor._run_runtime(runtime)
     assert len(processor.dst.events) == 0
     processor.save_tracker.assert_not_awaited()
+    runtime.checkpoint.assert_not_awaited()
     runtime.publish_committed.assert_not_awaited()
