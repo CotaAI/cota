@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
-from .service import _compute_next_run, _validated_schedule
+from .timing import next_run_at, validated_schedule
 from .types import ScheduleConfig
 
 logger = logging.getLogger(__name__)
@@ -68,11 +68,11 @@ def _schedule(data):
     if 'tz' in data:
         _string(data['tz'], 'tz', 255)
     try:
-        sched = _validated_schedule(data)
+        current = now()
+        sched = validated_schedule(data, current)
         if sched.type == 'every' and sched.every_seconds < MIN_INTERVAL:
             raise ValueError(f'every_seconds must be at least {MIN_INTERVAL}')
-        current = now()
-        first = _compute_next_run(sched, current)
+        first = next_run_at(sched, current)
     except (OverflowError, OSError) as exc:
         raise ValueError('Schedule time is outside the supported range') from exc
     if first is None or not math.isfinite(first) or first <= current:
@@ -90,7 +90,7 @@ def _slots(data, due, current):
         latest = due + math.floor((current - due) / interval) * interval
         return latest, latest + interval
     tz = ZoneInfo(schedule.tz) if schedule.tz else timezone.utc
-    future = _compute_next_run(schedule, current)
+    future = next_run_at(schedule, current)
     # Start the reverse iterator at the next boundary so an exact current
     # boundary is included (get_prev is exclusive).
     base = datetime.fromtimestamp(future, tz)

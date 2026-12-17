@@ -1,4 +1,5 @@
 """Interactive terminal lifetime, session-scoped recovery and reminders."""
+from contextlib import asynccontextmanager, nullcontext
 from functools import cached_property
 import logging
 import os
@@ -12,13 +13,19 @@ from .common import configure_execution_logging, install_bot_dependencies
 logger = logging.getLogger(__name__)
 
 
-async def _start_scheduler(config_path: str, *, message_bus):
-    """Schedule shell inputs through its serial queue, preserving conversation identity."""
-    from cota.executor.scheduler import SchedulerService, set_scheduler_service
+@asynccontextmanager
+async def _legacy_reminders(config_path: str, *, message_bus):
+    """Run existing callback jobs only for the lifetime of this terminal."""
+    from cota.executor.scheduler import SchedulerService, get_scheduler_service, set_scheduler_service
+    from cota.executor.scheduler.store import DEFAULT_STORE_FILE
     from cota.channels.events import InboundMessage
 
-    service = SchedulerService(store_path=os.path.join(config_path, 'scheduler_jobs.json'),
-                               config_path=config_path)
+    path = os.path.join(config_path, DEFAULT_STORE_FILE)
+    if not os.path.isfile(path):
+        yield
+        return
+
+    service = SchedulerService(store_path=path, config_path=config_path)
 
     async def on_job_fire(job):
         text = job.payload.get('text', f'[Reminder] {job.name}')
@@ -28,9 +35,15 @@ async def _start_scheduler(config_path: str, *, message_bus):
             content=f'[定时提醒] {text}', metadata={'source': 'scheduler', 'job_name': job.name}))
 
     service.set_callback(on_job_fire)
-    set_scheduler_service(service)
     await service.start()
-    return service
+    previous = get_scheduler_service()
+    set_scheduler_service(service)
+    try:
+        yield
+    finally:
+        if get_scheduler_service() is service:
+            set_scheduler_service(previous)
+        await service.stop()
 
 
 async def _start_shell_debug(agent, session_id=None, live_tracker=None):
@@ -95,7 +108,7 @@ async def shell(args):
     scheduled = getattr(agent, 'scheduler_enabled', False)
     channels = {'cmdline': {'enabled': True, 'personal_session': scheduled}}
     app = ShellApplication(agent, channels=channels, debug=is_debug, workbench=show_workbench)
-    viewer = reminders = None
+    viewer = None
     try:
         terminal = app.terminal
         if show_workbench:
@@ -104,15 +117,11 @@ async def shell(args):
         await app.start()
         if scheduled:
             sys.stderr.write('终端不支持定时任务主动通知，可在本会话中查询执行记录。\n')
-        else:
-            reminders = await _start_scheduler(config_path, message_bus=app.runner.message_bus)
-        sys.stderr.write("Cmdline channel started. Type /stop to exit.\n")
-        sys.stderr.flush()
-        try:
+        reminders = nullcontext() if scheduled else _legacy_reminders(config_path, message_bus=app.runner.message_bus)
+        async with reminders:
+            sys.stderr.write("Cmdline channel started. Type /stop to exit.\n")
+            sys.stderr.flush()
             await terminal.wait_closed()
-        finally:
-            if reminders:
-                await reminders.stop()
     finally:
         try:
             await app.close()

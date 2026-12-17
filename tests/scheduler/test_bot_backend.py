@@ -27,6 +27,23 @@ async def eventually(check):
             await asyncio.sleep(.005)
 
 
+async def test_relative_deadline_uses_scheduler_clock_once_and_survives_restart(tmp_path, monkeypatch):
+    current = datetime(2035, 1, 1, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(backend, 'now', lambda: current)
+    service = backend.BotScheduler(tmp_path / 'jobs.sqlite', AsyncMock())
+    await service.start()
+    try:
+        job = create(service, {'type': 'at', 'at': '+5m'})
+        assert job['next_run_at'] == current + 300
+        assert job['schedule']['at'] == '2035-01-01T00:05:00+00:00'
+        await service.stop()
+        current += 60
+        await service.start()
+        assert manage(service, 'list')['jobs'][0]['next_run_at'] == current + 240
+    finally:
+        await service.stop()
+
+
 async def test_management_is_durable_and_scoped_to_owner_and_origin(tmp_path):
     path = tmp_path / '.cota' / 'schedules.sqlite3'
     service = backend.BotScheduler(path, AsyncMock())

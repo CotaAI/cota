@@ -123,7 +123,6 @@ async def setup(app):
         return '/stop'
     monkeypatch.setattr(cli.Agent, 'load_from_path', lambda **kw: mock_agent)
     monkeypatch.setattr(CmdlineChannel, '_read_input', read)
-    monkeypatch.setattr(cli, '_start_scheduler', AsyncMock(return_value=None))
     await cli.shell(SimpleNamespace(config=mock_agent.config_path, debug=False))
     assert mock_agent.steps == ['setup', 'input', 'closed']
     mock_agent.cleanup.assert_awaited_once()

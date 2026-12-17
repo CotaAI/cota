@@ -42,6 +42,12 @@ tools:
 - 恢复时，已记录但尚未开始的输入可继续，已结束则复用回执。已经开始而没有结束凭证的任务标为中断，不自动重做可能已产生的外部操作。使用内存 Store 且上次状态无法核对时，也不会盲目重跑。
 - 本机单调度进程，不需要系统 crontab，不提供跨主机选主。定期拉 Git、更新部署目录等运维工作可以保留在部署系统里。`schedule` 不接受任意调度器命令或 `pre_check` 参数。
 
-已有可信 Python 应用仍可单独使用 `SchedulerService` 注册异步 callback 或本地 watcher；该接口和它的旧作业文件不由聊天工具管理。
+## 已有 Python 回调和 Shell 提醒
+
+可信 Python 应用仍可使用 `SchedulerService` 注册异步回调、手动触发任务或配置本地预检查。它和聊天任务共用时间解析与下次执行时间计算。两者都按 UTC 解释未指定时区的时间，创建或修改任务时会将 `+5m` 这样的相对时间转换为固定时刻。
+
+- 启用 `schedule` 后，Shell 和服务都由 Application 调度，只读取聊天任务库。
+- 未启用 `schedule` 时，只有 `cota shell` 会加载 Bot 目录中已有的 `scheduler_jobs.json`，提醒沿用原会话。没有这个文件就不会启动提醒服务。旧文件可能包含本地预检查命令，请只使用可信文件。
+- 聊天工具不能查询或修改 Python 回调任务。启用它不会自动迁移或删除已有任务。
 
 相关文档：[Application](../deployment/application.md) · [可靠投递](../deployment/delivery.md) · [工具权限](../concepts/tool-adapters.md)

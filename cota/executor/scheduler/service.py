@@ -1,33 +1,21 @@
-"""Scheduler service — background asyncio task that triggers jobs on schedule.
+"""Standalone Python callbacks and local watchers backed by a JobStore.
 
-Inspired by OpenClaw's cron service. The loop sleeps until the earliest job
-is due and wakes when a job or its callback changes.
-
-When a job fires, it invokes a callback (typically sending a message
-through the Processor so the bot can respond).
-
-Extended with pre_check support: watcher-style jobs run a lightweight
-shell script before firing the callback. If the script returns
-{"has_new": false}, the callback is skipped entirely (zero LLM cost).
-
-Callbacks are always fired in the BACKGROUND (non-blocking) to prevent
-long-running skills (e.g. CustomerService) from blocking the scheduler
-tick loop. A per-job lock prevents concurrent callback executions.
+The service commits each due job before dispatching its asynchronous callback.
+Chat-managed tasks have a separate Application receipt and recovery lifecycle.
 """
 
 import asyncio
 import json as _json
 import logging
-import math
 import os
 import shlex
 import signal
 import time
 from copy import deepcopy
-from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable, Dict, List, Optional, Set
 
-from .types import SchedulerJob, ScheduleConfig, PreCheckConfig
+from .timing import next_run_at, validated_schedule
+from .types import SchedulerJob, PreCheckConfig
 from .store import JobStore, BaseJobStore
 
 logger = logging.getLogger(__name__)
@@ -35,122 +23,6 @@ logger = logging.getLogger(__name__)
 # Type for the callback invoked when a job fires
 # Signature: async def callback(job: SchedulerJob) -> None
 JobCallback = Callable[[SchedulerJob], Awaitable[None]]
-
-
-def _parse_iso_to_timestamp(iso_str: str, tz_name: Optional[str] = None) -> Optional[float]:
-    """Parse an ISO 8601 datetime string to a Unix timestamp.
-
-    Supports:
-    - Full ISO: "2026-02-10T14:00:00+08:00"
-    - Date only: "2026-02-10" (assumes midnight in tz or UTC)
-    - Relative: "+5m", "+1h", "+30s" (from now)
-    """
-    if not iso_str:
-        return None
-
-    # Handle relative time: "+5m", "+1h", "+30s"
-    s = iso_str.strip()
-    if s.startswith("+") and len(s) >= 2:
-        unit = s[-1]
-        try:
-            value = float(s[1:-1])
-        except ValueError:
-            pass
-        else:
-            multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-            if unit in multipliers:
-                return time.time() + value * multipliers[unit]
-
-    # Try standard ISO parse
-    try:
-        dt = datetime.fromisoformat(iso_str)
-        if dt.tzinfo is None:
-            # Apply timezone if provided
-            if tz_name:
-                try:
-                    import zoneinfo
-                    tz = zoneinfo.ZoneInfo(tz_name)
-                    dt = dt.replace(tzinfo=tz)
-                except Exception:
-                    dt = dt.replace(tzinfo=timezone.utc)
-            else:
-                dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except (ValueError, TypeError):
-        pass
-
-    return None
-
-
-def _compute_next_run(schedule: ScheduleConfig, now: float) -> Optional[float]:
-    """Compute the next run timestamp for a schedule.
-
-    Args:
-        schedule: The schedule configuration
-        now: Current Unix timestamp
-
-    Returns:
-        Next run timestamp, or None if no future run
-    """
-    if schedule.type == "at":
-        at_ts = _parse_iso_to_timestamp(schedule.at or "", schedule.tz)
-        if at_ts is None:
-            return None
-        return at_ts if at_ts > now else None
-
-    elif schedule.type == "every":
-        interval = schedule.every_seconds or 60
-        return now + interval
-
-    elif schedule.type == "cron":
-        expr = (schedule.expr or "").strip()
-        if not expr:
-            return None
-        try:
-            from croniter import croniter
-            tz = None
-            if schedule.tz:
-                try:
-                    import zoneinfo
-                    tz = zoneinfo.ZoneInfo(schedule.tz)
-                except Exception:
-                    pass
-            base_dt = datetime.fromtimestamp(now, tz=tz or timezone.utc)
-            cron = croniter(expr, base_dt)
-            next_dt = cron.get_next(datetime)
-            return next_dt.timestamp()
-        except Exception as e:
-            logger.error(f"Failed to parse cron expression '{expr}': {e}")
-            return None
-
-    return None
-
-
-def _validated_schedule(data):
-    schedule = ScheduleConfig.from_dict(data)
-    if schedule.tz:
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-        try:
-            ZoneInfo(schedule.tz)
-        except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
-            raise ValueError("Invalid schedule timezone") from exc
-    if schedule.type == "every":
-        value = schedule.every_seconds
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-            raise ValueError("every_seconds must be a finite positive number")
-    elif schedule.type == "cron":
-        from croniter import croniter
-        if not schedule.expr or not croniter.is_valid(schedule.expr):
-            raise ValueError("Invalid cron expression")
-    elif schedule.type == "at":
-        timestamp = _parse_iso_to_timestamp(schedule.at or "", schedule.tz)
-        if timestamp is None or not math.isfinite(timestamp) or timestamp <= time.time():
-            raise ValueError("at must specify a valid future time")
-        # Resolve relative timestamps once, including across restarts.
-        schedule.at = datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
-    else:
-        raise ValueError("Unknown schedule type")
-    return schedule
 
 
 class SchedulerService:
@@ -192,6 +64,7 @@ class SchedulerService:
         self._busy_jobs: Set[str] = set()
         self._callback_tasks: Set[asyncio.Task] = set()
         # Semaphore: limits total concurrent callback executions
+        self._max_concurrent = max_concurrent_callbacks
         self._semaphore = asyncio.Semaphore(max_concurrent_callbacks)
 
     @property
@@ -213,7 +86,7 @@ class SchedulerService:
         now = time.time()
         for job in self._store.list_all():
             if job.enabled and job.next_run_at is None:
-                job.next_run_at = _compute_next_run(job.schedule, now)
+                job.next_run_at = next_run_at(job.schedule, now)
                 self._store.update(job)
 
         self._running = True
@@ -314,7 +187,7 @@ class SchedulerService:
         if candidate.delete_after_run or candidate.schedule.type == "at":
             saved = self._store.remove(candidate.id)
         else:
-            candidate.next_run_at = _compute_next_run(candidate.schedule, now)
+            candidate.next_run_at = next_run_at(candidate.schedule, now)
             saved = self._store.update(candidate)
         return candidate if saved else None
 
@@ -510,7 +383,7 @@ class SchedulerService:
             logger.warning(f"Failed to save pre-check state: {e}")
 
     # =========================================================================
-    # Public API for the scheduler tool
+    # Python callback API
     # =========================================================================
 
     async def add_job(
@@ -537,8 +410,8 @@ class SchedulerService:
         Returns:
             The created SchedulerJob
         """
-        sched = _validated_schedule(schedule)
         now = time.time()
+        sched = validated_schedule(schedule, now)
 
         # For "at" jobs, auto-set delete_after_run
         if sched.type == "at":
@@ -555,7 +428,7 @@ class SchedulerService:
             payload=payload,
             session_id=session_id,
             delete_after_run=delete_after_run,
-            next_run_at=_compute_next_run(sched, now),
+            next_run_at=next_run_at(sched, now),
             pre_check=pre_check_config,
         )
 
@@ -595,15 +468,16 @@ class SchedulerService:
         if name is not None:
             job.name = name
         if schedule is not None:
-            job.schedule = _validated_schedule(schedule)
+            now = time.time()
+            job.schedule = validated_schedule(schedule, now)
             job.delete_after_run = job.schedule.type == "at"
-            job.next_run_at = _compute_next_run(job.schedule, time.time())
+            job.next_run_at = next_run_at(job.schedule, now)
         if payload is not None:
             job.payload = payload
         if enabled is not None:
             job.enabled = enabled
             if enabled and job.next_run_at is None:
-                job.next_run_at = _compute_next_run(job.schedule, time.time())
+                job.next_run_at = next_run_at(job.schedule, time.time())
 
         self._store.update(job)
         self._wake.set()
@@ -617,9 +491,7 @@ class SchedulerService:
     ) -> bool:
         """Manually trigger a job immediately (bypass schedule AND pre_check).
 
-        The callback is fired in the BACKGROUND (non-blocking), so this
-        method returns immediately. The caller (e.g. TaskManager) gets a
-        quick response while the actual skill execution happens in background.
+        Returns after scheduling the callback without waiting for it to finish.
 
         Args:
             job_id: Job ID to trigger
@@ -659,6 +531,6 @@ class SchedulerService:
             "total_jobs": len(jobs),
             "enabled_jobs": sum(1 for j in jobs if j.enabled),
             "busy_jobs": [j.id for j in jobs if j.id in self._busy_jobs],
-            "max_concurrent": self._semaphore._value if hasattr(self._semaphore, '_value') else self.DEFAULT_MAX_CONCURRENT,
+            "max_concurrent": self._max_concurrent,
             "jobs": [j.to_dict() for j in jobs],
         }

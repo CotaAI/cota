@@ -24,7 +24,7 @@ class ScheduleConfig:
         at: ISO 8601 datetime string for one-shot (type="at")
         every_seconds: Interval in seconds for recurring (type="every")
         expr: Cron expression string (type="cron"), e.g. "0 12 * * *"
-        tz: Timezone name, e.g. "Asia/Shanghai" (default: local)
+        tz: Timezone name, e.g. "Asia/Shanghai" (default: UTC)
     """
     type: str  # "at", "every", "cron"
     at: Optional[str] = None

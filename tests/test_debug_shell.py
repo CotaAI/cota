@@ -72,7 +72,6 @@ async def test_shell_debug_lifecycle_and_failure_isolation(monkeypatch, tmp_path
     async def close(viewer):
         state['debug_closed'] = True
     monkeypatch.setattr(cli.Agent, 'load_from_path', Mock(return_value=agent))
-    monkeypatch.setattr(cli, '_start_scheduler', AsyncMock(return_value=None))
     monkeypatch.setattr(DebugServer, 'start', start)
     monkeypatch.setattr(DebugServer, 'close', close)
     await asyncio.wait_for(cli.shell(SimpleNamespace(config=str(tmp_path), debug=debug)), 3)

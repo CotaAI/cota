@@ -20,6 +20,18 @@ def store(request, tmp_path):
         value._engine.dispose()
 
 
+def test_cached_updates_preserve_identity_and_owner_filter_after_reload(store):
+    job = SchedulerJob(name="original", user_id="alice")
+    assert not store.update(job)
+    store.add(job)
+    store.add(SchedulerJob(name="other", user_id="bob"))
+    changed = replace(job, name="updated")
+    assert store.update(changed)
+    assert store.get(job.id) is changed
+    store.load()
+    assert [item.name for item in store.list_all(user_id="alice")] == ["updated"]
+
+
 def fail_writes(store, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("persistence unavailable")

@@ -1,11 +1,4 @@
-"""Job persistence store — JSON file and SQL backends.
-
-Two backends:
-  - JobStore (JSON file): original implementation, good for personal mode
-  - SQLJobStore (SQLAlchemy): persistent DB backend for RaaS service mode
-
-Factory: create_job_store(endpoints_config) picks the right backend.
-"""
+"""JSON and SQL storage for standalone SchedulerService callback jobs."""
 
 import json
 import logging
@@ -60,11 +53,37 @@ class BaseJobStore(ABC):
         """Remove all jobs."""
 
 
-# =============================================================================
-# JSON file backend (original, backward compatible)
-# =============================================================================
+class _CachedJobStore(BaseJobStore):
+    """Shared reads for callback jobs. Each backend commits its own writes."""
 
-class JobStore(BaseJobStore):
+    def __init__(self):
+        self._jobs: Dict[str, SchedulerJob] = {}
+        self._loaded = False
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self.load()
+
+    def get(self, job_id: str) -> Optional[SchedulerJob]:
+        self._ensure_loaded()
+        return self._jobs.get(job_id)
+
+    def list_all(self, user_id: Optional[str] = None) -> List[SchedulerJob]:
+        self._ensure_loaded()
+        jobs = list(self._jobs.values())
+        if user_id is not None:
+            jobs = [j for j in jobs if j.user_id == user_id]
+        return jobs
+
+    def update(self, job: SchedulerJob) -> bool:
+        self._ensure_loaded()
+        if job.id not in self._jobs:
+            return False
+        self.add(job)
+        return True
+
+
+class JobStore(_CachedJobStore):
     """Persist scheduler jobs to a JSON file.
 
     Thread-safe for single-process async usage (no file locking needed
@@ -73,8 +92,7 @@ class JobStore(BaseJobStore):
 
     def __init__(self, path: str = DEFAULT_STORE_FILE):
         self._path = path
-        self._jobs: Dict[str, SchedulerJob] = {}
-        self._loaded = False
+        super().__init__()
 
     @property
     def path(self) -> str:
@@ -130,21 +148,6 @@ class JobStore(BaseJobStore):
             logger.error(f"Failed to save scheduler store: {e}")
             raise
 
-    def _ensure_loaded(self) -> None:
-        if not self._loaded:
-            self.load()
-
-    def get(self, job_id: str) -> Optional[SchedulerJob]:
-        self._ensure_loaded()
-        return self._jobs.get(job_id)
-
-    def list_all(self, user_id: Optional[str] = None) -> List[SchedulerJob]:
-        self._ensure_loaded()
-        jobs = list(self._jobs.values())
-        if user_id is not None:
-            jobs = [j for j in jobs if j.user_id == user_id]
-        return jobs
-
     def add(self, job: SchedulerJob) -> None:
         self._ensure_loaded()
         previous = dict(self._jobs)
@@ -167,13 +170,6 @@ class JobStore(BaseJobStore):
             return True
         return False
 
-    def update(self, job: SchedulerJob) -> bool:
-        self._ensure_loaded()
-        if job.id in self._jobs:
-            self.add(job)
-            return True
-        return False
-
     def clear(self) -> None:
         self._ensure_loaded()
         previous = self._jobs
@@ -189,7 +185,7 @@ class JobStore(BaseJobStore):
 # SQL backend (persistent, uses SQLAlchemy)
 # =============================================================================
 
-class SQLJobStore(BaseJobStore):
+class SQLJobStore(_CachedJobStore):
     """SQLAlchemy-backed persistent job store.
 
     Creates a ``scheduler_jobs`` table in the configured database.
@@ -243,9 +239,7 @@ class SQLJobStore(BaseJobStore):
         Base.metadata.create_all(self._engine)
         self._session_factory = sessionmaker(bind=self._engine)
         self._Row = _SchedulerJobRow
-        # In-memory cache for fast iteration in the scheduler tick loop
-        self._jobs: Dict[str, SchedulerJob] = {}
-        self._loaded = False
+        super().__init__()
         logger.info(f"SQLJobStore initialised (dialect={dialect}, db={db})")
 
     def load(self) -> None:
@@ -277,21 +271,6 @@ class SQLJobStore(BaseJobStore):
                 ))
             session.commit()
 
-    def _ensure_loaded(self) -> None:
-        if not self._loaded:
-            self.load()
-
-    def get(self, job_id: str) -> Optional[SchedulerJob]:
-        self._ensure_loaded()
-        return self._jobs.get(job_id)
-
-    def list_all(self, user_id: Optional[str] = None) -> List[SchedulerJob]:
-        self._ensure_loaded()
-        jobs = list(self._jobs.values())
-        if user_id is not None:
-            jobs = [j for j in jobs if j.user_id == user_id]
-        return jobs
-
     def add(self, job: SchedulerJob) -> None:
         self._ensure_loaded()
         self._persist_one(job)
@@ -302,14 +281,6 @@ class SQLJobStore(BaseJobStore):
         if job_id in self._jobs:
             self._delete_one(job_id)
             del self._jobs[job_id]
-            return True
-        return False
-
-    def update(self, job: SchedulerJob) -> bool:
-        self._ensure_loaded()
-        if job.id in self._jobs:
-            self._persist_one(job)
-            self._jobs[job.id] = job
             return True
         return False
 

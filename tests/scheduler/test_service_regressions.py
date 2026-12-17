@@ -29,6 +29,7 @@ async def test_trigger_reserves_job_and_stop_awaits_callbacks(service):
         assert await service.trigger_job(job.id)
         assert not await service.trigger_job(job.id)
         await started.wait()
+        assert (await service.get_status())["max_concurrent"] == service.DEFAULT_MAX_CONCURRENT
         assert service.store.get(job.id).run_count == 1
     finally:
         await service.stop()
