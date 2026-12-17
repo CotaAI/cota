@@ -37,6 +37,6 @@ CLI 从 `agent.yml` 和 `endpoints.yml` 合并 `channels`，后者覆盖同名�
 
 Web 默认可用 GuestAccess 提供访客会话；自有账号系统或群聊需配置可信认证与会话成员检查。飞书的 `allow_from: []` 表示拒绝所有人，`["*"]` 表示允许全部用户；标准 ChannelManager 会拒绝启动缺省或空 allow_from 的已启用飞书 Channel。详细字段见 [Endpoints 配置](../configuration/endpoints.md)。
 
-实现入口：`cota/channels/runner.py`、`cota/channels/manager.py`、`cota/channels/web/transport.py`、`cota/server.py`。
+实现入口：`cota/channels/runner.py`、`cota/channels/manager.py`、`cota/channels/web/transport.py`、`cota/server/app.py`、`cota/server/web.py`。
 
 相关文档：[Message](message.md) · [插件开发](../development/channel-plugins.md) · [Application](../deployment/application.md) · [Web app](../deployment/chat-app.md) · [飞书](../deployment/feishu.md) · [可靠投递](../deployment/delivery.md)

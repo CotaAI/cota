@@ -37,7 +37,7 @@ def test_init_preserves_existing_bot_and_ignores_runtime_files(tmp_path, monkeyp
     (source / '.front_meta.json').write_text('{}')
     (source / 'scheduler_jobs.json').write_text('[]')
     (templates / 'not-a-bot').mkdir()
-    monkeypatch.setattr(cli, 'bot_templates_dir', lambda: templates)
+    monkeypatch.setattr('cota.cli.init.bot_templates_dir', lambda: templates)
     monkeypatch.chdir(tmp_path)
     cli.init(SimpleNamespace())
     output = tmp_path / 'cota_projects' / 'weather'
@@ -104,7 +104,7 @@ def test_documented_interactive_entrypoint_dispatches_to_shell(tmp_path, monkeyp
     called = []
     async def shell(args):
         called.append(args.config)
-    monkeypatch.setattr(cli, 'shell', shell)
+    monkeypatch.setattr('cota.cli.main.shell', shell)
     monkeypatch.setattr('sys.argv', ['cota', 'shell', '--config', str(tmp_path)])
     cli.main()
     assert called == [str(tmp_path)]
@@ -149,7 +149,7 @@ def test_template_resolution_rejects_unrelated_sibling(tmp_path, monkeypatch, me
 def test_missing_templates_does_not_create_empty_project(tmp_path, monkeypatch):
     def missing():
         raise FileNotFoundError('Bot templates are missing')
-    monkeypatch.setattr(cli, 'bot_templates_dir', missing)
+    monkeypatch.setattr('cota.cli.init.bot_templates_dir', missing)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(FileNotFoundError, match='Bot templates'):
         cli.init(SimpleNamespace())

@@ -31,7 +31,7 @@ async def test_channel_exit_is_awaitable_not_system_exit(monkeypatch, exit_input
 @pytest.mark.asyncio
 @pytest.mark.parametrize('debug,failure', [(False, False), (True, False), (True, True)])
 async def test_shell_debug_lifecycle_and_failure_isolation(monkeypatch, tmp_path, debug, failure):
-    from cota import __main__ as cli
+    from cota.cli import shell as cli
     from cota.debug.server import DebugServer
     processed = asyncio.Event()
     state = {}
@@ -82,20 +82,26 @@ async def test_shell_debug_lifecycle_and_failure_isolation(monkeypatch, tmp_path
     agent.cleanup.assert_awaited_once()
 
 
-def test_debug_does_not_override_explicit_console_log_level(monkeypatch):
-    from cota import __main__ as cli
+@pytest.mark.parametrize('entrypoint', ['main', 'parser'])
+def test_debug_does_not_override_explicit_console_log_level(monkeypatch, entrypoint):
+    from cota.cli import main as cli
     monkeypatch.setattr(cli, 'shell', AsyncMock())
     logging = Mock()
     monkeypatch.setattr(cli, 'configure_logging', logging)
-    args = cli.create_argument_parser().parse_args(['shell', '--debug', '--log', 'WARNING'])
-    args.func(args)
+    argv = ['shell', '--debug', '--log', 'WARNING']
+    if entrypoint == 'main':
+        monkeypatch.setattr('sys.argv', ['cota', *argv])
+        cli.main()
+    else:
+        args = cli.create_argument_parser().parse_args(argv)
+        args.func(args)
     import logging as standard_logging
     logging.assert_called_once_with(standard_logging.WARNING)
 
 
 @pytest.mark.asyncio
 async def test_shell_rejects_group_before_opening_terminal(monkeypatch):
-    from cota import __main__ as cli
+    from cota.cli import shell as cli
     agent = SimpleNamespace(dialogue={'mode': 'group'}, cleanup=AsyncMock())
     monkeypatch.setattr(cli.Agent, 'load_from_path', lambda **kwargs: agent)
     monkeypatch.setattr(cli, 'configure_execution_logging', lambda *args: None)

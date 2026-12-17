@@ -37,7 +37,7 @@ def test_optional_application_routes_and_configuration(tmp_path):
 @pytest.mark.parametrize('enabled', [False, True])
 def test_cli_explicitly_selects_chat_factory(tmp_path, monkeypatch, enabled):
     from unittest.mock import Mock
-    import cota.__main__ as cli
+    import cota.cli.run as cli
     import cota.webapp
     agent = SimpleNamespace(name='Bot')
     channel_factory, chat_factory = Mock(), Mock()

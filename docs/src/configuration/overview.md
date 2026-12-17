@@ -27,6 +27,6 @@ my_bot/
 
 Bot 顶层字段采用明确校验，未知字段会报错。旧 DPL、Action、task.yml 编排、Skill 自动执行脚本和旧 Web transport 配置不能沿用。先按 [快速开始](../tutorial/quick_start.md) 跑通一个示例，再阅读需要的配置项。
 
-实现入口：`cota/config.py`、`cota/agent.py`、`cota/__main__.py`。
+实现入口：`cota/config.py`、`cota/agent.py`、`cota/cli/run.py`。
 
 相关文档：[Agent 配置](agent.md) · [Endpoints 配置](endpoints.md) · [Policy 配置](policy.md) · [Skills](../skills/overview.md) · [分享 Bot](../deployment/sharing.md)

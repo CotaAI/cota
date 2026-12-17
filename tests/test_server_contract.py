@@ -40,6 +40,15 @@ def test_missing_agent_has_clear_error():
         create_app()
 
 
+async def test_web_client_is_served_from_package_outside_project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    async with running_app(tmp_path, AsyncMock()) as server:
+        async with server.http.get(server.url + '/cota.js') as response:
+            assert response.status == 200
+            assert response.content_type == 'application/javascript'
+            assert 'class CotaClient' in await response.text()
+
+
 @pytest.mark.asyncio
 async def test_http_submit_is_nonblocking_and_deduplicates_with_websocket(tmp_path):
     entered, release = asyncio.Event(), asyncio.Event()

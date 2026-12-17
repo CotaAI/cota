@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cota import Application
-from cota import __main__ as cli
+from cota.cli import shell as cli
 from cota.channels.cmdline import CmdlineChannel
 
 

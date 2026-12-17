@@ -4,7 +4,7 @@
 
 | 模块 / 类 | 主要代码 | 职责与边界 |
 | --- | --- | --- |
-| CLI | `cota/__main__.py`、`templates.py` | init、shell、run、annotate、eval；模板定位和运行资源清理 |
+| CLI | `cota/__main__.py`、`cota/cli/` | `main.py` 注册和分发命令，`init.py`、`shell.py`、`run.py` 分别负责初始化、交互终端和服务启动 |
 | Agent | `cota/agent.py`、`config.py` | 加载 Bot 配置、检索索引，持有模型、工具、Store 和用户记忆；不等同于 Pi Agent |
 | Application / Submission | `cota/application.py` | 长期复用的服务接入对象；提交、等待、历史、回执和生命周期 |
 | InboundMessage / OutboundMessage | `cota/message.py` | 渠道无关的输入身份、会话、消息 ID 与输出路由 |
@@ -25,7 +25,8 @@
 | UserMemory | `cota/executor/user_memory.py` | 按 user_id 的跨会话偏好；不同于 Store 的会话事件 |
 | LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；只读知识源、query_knowledge 委派和 Policy 检索 |
 | Channel / DeliveryDispatcher | `cota/channels/`、`delivery_store.py` | web、feishu、cmdline 的接入与输出；飞书回复持久化重试 |
-| Server | `cota/server.py` | 单 HTTP listener、授权后的消息接口、WebSocket、健康检查；不公开原始 DST |
+| Server | `cota/server/app.py`、`http.py`、`lifecycle.py` | `create_app` 组装单个 Sanic 服务，统一处理请求限制、跨域、错误响应、健康检查和启停 |
+| Web 与管理接口 | `cota/server/web.py`、`sessions.py` | Web 开启时挂载聊天、附件和 WebSocket 接口。管理读接口需显式授权，诊断数据还需单独授权 |
 | 可选聊天应用 | `cota/webapp/` | 访客、会话列表、群成员与页面；独立应用数据库，不复制对话正文 |
 | Debug | `cota/debug/`、`execution_logging.py` | 只读查看事件、Skill 目录、模型诊断、DST 与快照；不驱动执行 |
 
