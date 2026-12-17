@@ -100,6 +100,53 @@ async def test_history_is_bounded_and_projection_only(mock_agent):
                 await app.history('room', **kwargs)
 
 
+@pytest.mark.parametrize('sql', [False, True])
+async def test_reply_and_history_skip_execution_bodies_without_skipping_cursors(mock_agent, tmp_path, sql):
+    from cota.dst import DST
+    from cota.events import BotUtterEvent, Event, ToolResultEvent, UserUtterEvent
+    from cota.inputs import input_event_id
+    from cota.store import SQLStore
+
+    store = SQLStore(db=str(tmp_path / 'history.db')) if sql else MemoryStore()
+    mock_agent.store = store
+    app = application(mock_agent)
+    dst = DST('room', None)
+    user = UserUtterEvent('question', event_id=input_event_id('one'), metadata={'message_id': 'one'})
+    dst.append_event(user)
+    dst.append_event(Event('run_started', {'input_event_id': user.event_id}, run_id='run'))
+    dst.append_event(Event('tool_started', {'tool': 'read', 'tool_call_id': 'call', 'arguments': {}}))
+    dst.append_event(ToolResultEvent('read', 'large evidence', tool_call_id='call'))
+    dst.append_event(BotUtterEvent('answer'))
+    dst.append_event(Event('run_finished', {'status': 'completed'}))
+    dst.append_event(UserUtterEvent('next question'))
+    try:
+        await store.save(dst)
+        store.events = AsyncMock(side_effect=AssertionError('must not fetch unfiltered event bodies'))
+        store.load = AsyncMock(side_effect=AssertionError('must not replay DST'))
+        future = asyncio.get_running_loop().create_future()
+        future.set_result('completed')
+        submission = cota.Submission('room', 'one', future, False, app)
+        result = await submission.wait()
+        assert [msg['text'] for msg in result['messages']] == ['question', 'answer']
+        assert await app.history('room', after=1, limit=3, until=6) == {
+            'messages': [], 'cursor': 4, 'through': 6, 'has_more': True}
+        last = await app.history('room', after=4, limit=3, until=6)
+        assert last == {'messages': result['messages'][1:], 'cursor': 6, 'through': 6, 'has_more': False}
+    finally:
+        if sql:
+            store.engine.dispose()
+
+
+async def test_wait_receipt_observes_cancellation_without_reading_messages(mock_agent):
+    app = application(mock_agent)
+    app.store.utterances = AsyncMock(side_effect=AssertionError('receipt only'))
+    future = asyncio.get_running_loop().create_future()
+    submission = cota.Submission('room', 'one', future, False, app)
+    future.cancel()
+    assert await submission.wait_receipt() == {
+        'session_id': 'room', 'message_id': 'one', 'status': 'interrupted', 'error': 'execution_cancelled'}
+
+
 @pytest.mark.parametrize('changes', [{'user_id': ''}, {'session_id': ' '}, {'user_id': 'x' * 256},
                                     {'session_id': 1}, {'text': ''}, {'text': 'x' * 32769}])
 async def test_submit_validates_public_inputs(mock_agent, changes):

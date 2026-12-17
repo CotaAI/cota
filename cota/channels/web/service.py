@@ -87,38 +87,20 @@ class WebService:
                            'status': 'queued', 'error': None}
             if future not in self._observed:
                 self._observed.add(future)
-                watcher = asyncio.create_task(self._observe(session_id, inbound.message_id, future))
+                watcher = asyncio.create_task(self._observe(submission))
                 self._watchers.add(watcher)
                 watcher.add_done_callback(self._watchers.discard)
             return {**receipt, 'duplicate': submission.duplicate}
 
-    async def _observe(self, session_id, message_id, future):
+    async def _observe(self, submission):
         try:
-            status, error = 'completed', None
-            try:
-                status = await asyncio.shield(future) or 'completed'
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    # Web shutdown detaches observation, not the executor.
-                    return
-                status, error = 'interrupted', 'execution_cancelled'
-            except Exception:
-                status, error = 'failed', 'execution_failed'
-                logger.exception('Web execution failed for session %s', session_id)
-            receipt = await self.application.receipt(session_id, message_id)
-            if receipt is None:
-                # No durable user event means no persisted execution to recover.
-                # Still finish the live client's request; do not create a table/event.
-                receipt = {'session_id': session_id, 'message_id': message_id,
-                           'status': status, 'error': error}
-            from cota.application import completion_receipt
-            receipt = completion_receipt(receipt, status, error)
-            if self.transport and receipt:
-                await self.transport.publish(session_id, {'type': 'receipt', **receipt})
+            receipt = await submission.wait_receipt()
+            if self.transport:
+                await self.transport.publish(submission.session_id, {'type': 'receipt', **receipt})
         except Exception:
             logger.exception('Could not publish Web submission receipt')
         finally:
-            self._observed.discard(future)
+            self._observed.discard(submission.future)
 
     async def receipt(self, user_id, session_id, message_id):
         await self.authorize(user_id, session_id)

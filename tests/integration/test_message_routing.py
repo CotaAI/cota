@@ -225,9 +225,9 @@ async def test_late_retry_uses_original_channel_account_and_room(mock_agent, mon
     await app.start(configure)
     try:
         incoming = replace(inbound(), mentioned=True)
-        execute_name = '_execute_group' if mode == 'group' else '_execute'
+        owner = app.group if mode == 'group' else app
         with monkeypatch.context() as delayed:
-            delayed.setattr(app, execute_name, AsyncMock(return_value='recorded'))
+            delayed.setattr(owner, '_execute', AsyncMock(return_value='recorded'))
             assert (await (await app.submit_message(incoming)).wait())['receipt']['status'] == 'recorded'
         channels = app.runner.channel_manager.channels
         channels['other'] = channel(wrong_send, 'other-account')

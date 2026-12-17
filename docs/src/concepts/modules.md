@@ -6,7 +6,9 @@
 | --- | --- | --- |
 | CLI | `cota/__main__.py`、`cota/cli/` | `main.py` 注册和分发命令，`init.py`、`shell.py`、`run.py` 分别负责初始化、交互终端和服务启动 |
 | Agent | `cota/agent.py`、`config.py` | 加载 Bot 配置、检索索引，持有模型、工具、Store 和用户记忆；不等同于 Pi Agent |
-| Application / Submission | `cota/application.py` | 长期复用的服务接入对象；提交、等待、历史、回执和生命周期 |
+| Application | `cota/application.py` | 管理应用生命周期，校验输入，协调单聊、群聊和定时任务 |
+| Submission / 会话查询 | `cota/app/submission.py`、`cota/conversation.py` | 等待单次提交的回执与回复，按事件序号分页查询公开消息 |
+| 输入恢复与回复路由 | `cota/app/recovery.py`、`cota/app/routing.py` | 将已接收但未开始的单聊消息按序入队，按原始会话和渠道账号绑定回复目标 |
 | InboundMessage / OutboundMessage | `cota/message.py` | 渠道无关的输入身份、会话、消息 ID 与输出路由 |
 | ChannelRunner / MessageBus | `cota/channels/runner.py`、`queue.py` | 同会话排队、跨会话并发、接收和调度；不编写业务提示词 |
 | GroupConversation / ParticipationJudge | `cota/group.py`、`participation.py` | 普通群消息记录、@ 响应、主动参与节流与过期判断 |

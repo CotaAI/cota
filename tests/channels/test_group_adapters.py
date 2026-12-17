@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from cota.application import Submission
 from cota.channels.queue import MessageBus
 from cota.channels.web.access import ExternalAccess, GuestAccess
 from cota.channels.web.service import WebService
@@ -20,10 +21,10 @@ def web_service():
     future = asyncio.get_running_loop().create_future()
     future.set_result('completed')
     receipt = {'session_id': 'room', 'message_id': 'input', 'status': 'completed'}
-    submission = SimpleNamespace(future=future, duplicate=False, receipt=AsyncMock(return_value=receipt))
     application = SimpleNamespace(agent=SimpleNamespace(dialogue={'mode': 'group'}),
-        runner=None, store=MemoryStore(), submit_message=AsyncMock(return_value=submission),
+        runner=None, store=MemoryStore(), submit_message=AsyncMock(),
         receipt=AsyncMock(return_value=receipt))
+    application.submit_message.return_value = Submission('room', 'input', future, False, application)
     access = ExternalAccess(AsyncMock(return_value='alice'), AsyncMock(return_value=True))
     return WebService(application, access=access)
 
@@ -190,7 +191,7 @@ async def test_web_observer_reports_pre_run_failure_with_recorded_input():
     service.transport = SimpleNamespace(publish=AsyncMock())
     future = asyncio.get_running_loop().create_future()
     future.set_exception(RuntimeError('private setup error'))
-    await service._observe('room', 'input', future)
+    await service._observe(Submission('room', 'input', future, False, service.application))
     receipt = service.transport.publish.call_args.args[1]
     assert receipt['status'] == 'failed'
     assert receipt['error'] == 'execution_failed'

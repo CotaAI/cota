@@ -48,7 +48,9 @@ Bot 自带业务代码时，可用 [应用入口与 Context](../development/bot-
 - `app.prepare_channels()`：同步创建并验证适配器，不启动 I/O；高级嵌入可在自己的 Sanic listener 启动前调用返回值的 `mount_http(sanic_app)`。`cota run` 自动完成准备、挂载和生命周期管理。
 - `await app.submit(user_id=..., session_id=..., text=..., message_id=None, context=None)`：先保存 user_utter，再返回 Submission；不等待模型完成。
 - `submission.message_id`：实际输入 ID；`duplicate` 表示已存在同 ID 的接收记录。
-- `await submission.wait()`：返回 `receipt` 和本次输入及其运行产生的聊天消息；不会混入后续轮次。取消等待不取消执行。
+- `await submission.receipt()` 立即查询当前状态，适合接入方确认消息是否已接收。
+- `await submission.wait_receipt()` 等待本次处理结束，只返回回执。Web 推送处理结果和定时任务使用这个接口。
+- `await submission.wait()` 返回 `receipt`、本次输入和对应运行产生的聊天消息。读取回复时只查询对话事件，跳过工具调用和工具结果。取消任一等待操作都不会取消后台执行。
 - `await app.receipt(session_id, message_id)`：查询当前/已有输入状态，不存在则返回 None。
 - `await app.history(session_id, after=0, limit=100, until=None)`：返回 `messages, cursor, through, has_more`。分页继续传 cursor；固定一次历史范围可传首次返回的 through 为 until。
 

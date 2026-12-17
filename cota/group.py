@@ -4,6 +4,8 @@ import logging
 from dataclasses import dataclass, field
 import time
 
+from cota.app.routing import input_route
+from cota.app.submission import Submission
 from cota.dst import DST
 from cota.events import UserUtterEvent
 from cota.inputs import input_event_id
@@ -67,9 +69,10 @@ class GroupConversation:
     max_wait_seconds = 3
     judgement_interval = 2
 
-    def __init__(self, application):
+    def __init__(self, application, *, execute):
         from cota.participation import ParticipationJudge
         self.application = application
+        self._execute = execute
         self.store = application.store
         self.agent = application.agent
         self.judge = ParticipationJudge(self.agent, self.store)
@@ -118,7 +121,6 @@ class GroupConversation:
         return result
 
     async def receive(self, inbound, on_input, on_reply):
-        from cota.application import Submission
         sid = inbound.session_key
         async with self.store.input_admission_lock(sid):
             receipt, future = await self.store.check_input(inbound)
@@ -126,7 +128,7 @@ class GroupConversation:
             if receipt is None:
                 await validate_session_mode(self.store, sid, 'group')
                 metadata = {'mode': 'group', 'sender': 'user', 'sender_id': inbound.sender_id,
-                            **self.application._input_route(inbound),
+                            **input_route(self.application.runner, inbound),
                             'message_id': inbound.message_id, 'mentioned': inbound.mentioned}
                 if inbound.metadata:
                     metadata['channel_metadata'] = inbound.metadata
@@ -152,7 +154,7 @@ class GroupConversation:
                 slot.candidate = None
             if future is None and not (receipt or {}).get('run_id'):
                 async def execute(message):
-                    return await self.application._execute_group(message, 'mention', on_reply)
+                    return await self._execute(message, 'mention', on_reply)
                 future = await self.application.runner.submit(inbound, handler=execute, recorded=True)
         elif not duplicate and self.agent.dialogue.get('response') == 'proactive':
             future = self._offer(inbound, on_reply)
@@ -232,8 +234,8 @@ class GroupConversation:
                                 or current.events[-1].sequence != expected):
                             return 'recorded'
                         selected_candidate.started = True
-                        return await self.application._execute_group(message, 'proactive', selected_candidate.on_reply,
-                                                                      expected_sequence=expected)
+                        return await self._execute(message, 'proactive', selected_candidate.on_reply,
+                                                   expected_sequence=expected)
                     try:
                         slot.execution_candidate = candidate
                         slot.execution = await self.application.runner.submit(

@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from cota.channels.web.access import ExternalAccess, GuestAccess
 from cota.channels.web.service import WebService
 from cota.store import SQLStore
-from cota.application import Application
+from cota.application import Application, Submission
 
 
 @pytest.mark.asyncio
@@ -50,7 +50,8 @@ async def test_service_close_does_not_wait_for_or_cancel_stalled_executor():
     service = WebService(Application(SimpleNamespace(store=MemoryStore())), access=access)
     service.transport = SimpleNamespace(publish=AsyncMock())
     execution = asyncio.get_running_loop().create_future()
-    observer = asyncio.create_task(service._observe('session', 'message', execution))
+    submission = Submission('session', 'message', execution, False, service.application)
+    observer = asyncio.create_task(service._observe(submission))
     service._watchers.add(observer)
     service._observed.add(execution)
     await asyncio.sleep(0)

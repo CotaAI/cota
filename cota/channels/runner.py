@@ -66,6 +66,14 @@ class ChannelRunner:
         self._retry_changed = asyncio.Condition()
         self._retry_task: Optional[asyncio.Task] = None
 
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    async def wait_for_capacity(self) -> None:
+        """Wait for a free slot or shutdown. Callers must retry admission."""
+        await self._capacity.wait()
+
     def prepare_channels(self):
         """Create adapters without starting I/O, so HTTP routes can be mounted."""
         if self.channel_manager is None:

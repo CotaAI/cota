@@ -12,13 +12,14 @@ from .backend import BotScheduler
 
 
 class ScheduledRuns:
-    def __init__(self, application):
+    def __init__(self, application, *, admit):
         self.app = application
+        self._admit = admit
         self.backend = BotScheduler(Path(application.agent.config_path) / '.cota' / 'schedules.sqlite3',
                                     self.dispatch)
 
-    async def start(self):
-        await self.backend.start(ready=self.app._channel_ready)
+    async def start(self, *, ready):
+        await self.backend.start(ready=ready)
         self.app.agent.scheduler = self
 
     async def stop(self, drain):
@@ -58,10 +59,10 @@ class ScheduledRuns:
             provenance = {'job_id': job['id'], 'origin_session': job['origin_session'],
                           'scheduled_at': occurrence['scheduled_at'], **({'route': job['route']} if job['route'] else {})}
             try:
-                submission = await app._admit(message, schedule=provenance)
+                submission = await self._admit(message, schedule=provenance)
             except asyncio.QueueFull:
                 return {'status': 'retry'}  # No run admitted. Keep this same occurrence and input ID.
-            receipt = await submission._completion()
+            receipt = await submission.wait_receipt()
         return {'status': receipt['status'], 'run_id': receipt.get('run_id'), 'error': receipt.get('error'),
                 'delivery': delivery}
 
