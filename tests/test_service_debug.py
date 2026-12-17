@@ -42,7 +42,7 @@ async def test_session_page_is_bounded_without_restoring_dst(store, monkeypatch)
 @pytest.mark.asyncio
 async def test_recent_picker_pages_by_activity_and_previews_only_first_user_message(store, monkeypatch):
     ticks = iter([2., 4., 1., 2.])
-    monkeypatch.setattr('cota.store.time', SimpleNamespace(time=lambda: next(ticks)))
+    monkeypatch.setattr('cota.store.base.time', SimpleNamespace(time=lambda: next(ticks)))
     file = {'id': 'f_' + '1' * 32, 'name': '分镜.pdf', 'size': 10, 'mime_type': 'application/pdf'}
     for sid, opening in [('b:two', UserUtterEvent('查天气' * 100)), ('z', UserUtterEvent('', attachments=[file])),
                          ('old', None), ('a', UserUtterEvent('再查一下'))]:

@@ -86,7 +86,7 @@ class Processor:
 
     def set_delivery_target(self, target):
         """Bind a trusted transport target for atomic reply/outbox checkpoints."""
-        from cota.delivery_store import validate_target
+        from cota.store.delivery import validate_target
         self._delivery_target = validate_target(target)
 
     def set_message_bus(self, bus: MessageBus) -> None:

@@ -56,6 +56,8 @@ async def test_recent_pages_and_summary_are_bounded(mock_agent, tmp_path, sql):
         older = await app.message_page('s', before=latest['cursor'], limit=3)
         assert [m['text'] for m in older['messages']] == ['0', 'hello', '1']
         assert not older['has_more']
+        assert await app.message_page('s', before=0) == {
+            'messages': [], 'cursor': 0, 'has_more': False, 'through': latest['through']}
         summary = await app.conversation_summary('s', after=0, exclude_sender='a')
         assert summary['unread'] == 3
         assert summary['last_message'] == latest['messages'][-1]

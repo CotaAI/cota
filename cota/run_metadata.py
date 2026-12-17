@@ -5,11 +5,23 @@ from cota.events import Event
 from cota.events.utils import _json_native
 
 
+class RunMetadataConflict(ValueError):
+    """A run already has different resource provenance."""
+
+    def __init__(self, run_id):
+        super().__init__('Run metadata is immutable')
+        self.run_id = run_id
+
+
 def validate_run_metadata(metadata, events):
-    if not isinstance(metadata, dict) or not _json_native(metadata):
-        raise ValueError('Run metadata must be a JSON object')
     runs = {e.run_id if isinstance(e, Event) else e.get('run_id') for e in events
             if (e.type if isinstance(e, Event) else e.get('type')) == 'run_started'}
+    return validate_run_metadata_for_ids(metadata, runs)
+
+
+def validate_run_metadata_for_ids(metadata, runs):
+    if not isinstance(metadata, dict) or not _json_native(metadata):
+        raise ValueError('Run metadata must be a JSON object')
     for run_id, data in metadata.items():
         if not isinstance(run_id, str) or not run_id or run_id not in runs:
             raise ValueError('Run metadata requires an existing run_started')

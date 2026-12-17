@@ -55,6 +55,44 @@ async def test_save_execution_creates_journal_and_is_idempotent(store):
 
 
 @pytest.mark.asyncio
+async def test_conflicting_run_metadata_rejects_the_entire_checkpoint(store):
+    branch = start_branch()
+    await store.save_execution(branch)
+    other = await store.load('group')
+    other.record_run_skills('run', ['weather'])
+    await store.save_execution(other)
+    original = await store.export_session('group')
+    branch.record_run_skills('run', ['different'])
+    branch.append_event(BotUtterEvent('uncommitted'))
+    with pytest.raises(StoreConflict, match='persisted run metadata'):
+        await store.save_execution(branch)
+    assert await store.export_session('group') == original
+    other.append_event(BotUtterEvent('committed'))
+    await store.save_execution(other)
+    assert [e['payload']['text'] for e in await store.utterances('group')] == ['first question', 'committed']
+
+
+@pytest.mark.asyncio
+async def test_single_utterance_queries_are_scoped_and_detached(store):
+    assert await store.first_user_utter('group') is None
+    dst = start_branch()
+    dst.append_event(BotUtterEvent('progress'))
+    dst.append_event(BotUtterEvent('answer'))
+    dst.append_event(Event('run_finished', {'status': 'completed'}))
+    dst.append_event(UserUtterEvent('next question'))
+    dst.append_event(Event('run_started', {}, run_id='next'))
+    dst.append_event(BotUtterEvent('later answer'))
+    await store.save(dst)
+    assert (await store.first_user_utter('group'))['payload']['text'] == 'first question'
+    reply = await store.latest_bot_utter('group', 'run')
+    assert reply['payload']['text'] == 'answer'
+    reply['payload']['text'] = 'edited'
+    assert (await store.latest_bot_utter('group', 'run'))['payload']['text'] == 'answer'
+    assert await store.latest_bot_utter('group', 'missing') is None
+    assert await store.latest_bot_utter('different', 'run') is None
+
+
+@pytest.mark.asyncio
 async def test_execution_checkpoint_retains_interleaved_input_and_atomic_delivery(store):
     branch = start_branch()
     await store.save(branch)

@@ -14,6 +14,7 @@ from typing import Text, List, Dict, Any, Optional, TYPE_CHECKING
 
 from cota.events import Event, EventType
 from cota.events.utils.immutable import freeze_json
+from cota.run_metadata import RunMetadataConflict, validate_run_metadata, validate_run_metadata_for_ids
 
 if TYPE_CHECKING:
     from cota.agent import Agent
@@ -73,7 +74,6 @@ class DST:
         return deepcopy(self._run_metadata)
 
     def record_run_skills(self, run_id, names, *, discovery=None, deploy=None, environment=None, native_tools=None):
-        from cota.run_metadata import validate_run_metadata
         if not isinstance(names, list) or any(not isinstance(n, str) or not n.strip() for n in names):
             raise ValueError('Skill names must be a list of nonempty strings')
         data = {'available_skills': sorted(set(names))}
@@ -85,10 +85,18 @@ class DST:
             data['environment'] = environment
         if native_tools is not None:
             data['native_tools'] = native_tools
-        candidate = validate_run_metadata({run_id: data}, self._events)
-        if run_id in self._run_metadata and self._run_metadata[run_id] != data:
-            raise ValueError('Run metadata is immutable')
+        self.merge_run_metadata({run_id: data})
+
+    def merge_run_metadata(self, metadata):
+        """Add provenance atomically, accepting identical entries on retry."""
+        from cota.store.snapshots import digest
+        candidate = validate_run_metadata_for_ids(metadata, self._run_ids)
+        for run_id, data in candidate.items():
+            if run_id in self._run_metadata and digest(self._run_metadata[run_id]) != digest(data):
+                raise RunMetadataConflict(run_id)
+        changed = not candidate.keys() <= self._run_metadata.keys()
         self._run_metadata.update(candidate)
+        return changed
 
     @property
     def latest_user_event(self):
@@ -271,17 +279,33 @@ class DST:
         return hasher.hexdigest()
 
     def _seal_state(self):
-        from cota.snapshots import digest
+        from cota.store.snapshots import digest
         self._state_seal = digest(self._state_values(context=False))
         self._context_seal = self._context_messages
         self._history_seal = self._events
 
     def _check_state(self):
-        from cota.snapshots import digest
+        from cota.store.snapshots import digest
         if (self._state_seal != digest(self._state_values(context=False))
                 or self._context_seal is not self._context_messages
                 or self._history_seal is not self._events):
             raise ValueError('DST state must be produced by events; use state mutation APIs')
+
+    def execution_checkpoint(self):
+        """Capture a detached branch before Store waits for its session lock."""
+        self._check_state()
+        return self.events, self.event_hash(), self.run_metadata
+
+    def mark_persisted(self, *, revision, sequence, snapshot_sequence=None):
+        """Acknowledge only the prefix written or loaded by Store."""
+        if not 0 <= sequence <= len(self._events):
+            raise ValueError('Invalid persisted event sequence')
+        if snapshot_sequence is not None:
+            if not 0 <= snapshot_sequence <= sequence:
+                raise ValueError('Invalid snapshot sequence')
+            self._snapshot_sequence = snapshot_sequence
+        self.revision = revision
+        self._persisted_sequence = sequence
 
     def commit_data(self):
         """Runtime write set. Full validation/export belongs to as_dict/load.
@@ -291,9 +315,7 @@ class DST:
         validation at the persistence boundary.
         """
         self._check_state()
-        from cota.run_metadata import validate_run_metadata
-        metadata = validate_run_metadata(self._run_metadata,
-            [{'type': 'run_started', 'run_id': run} for run in self._run_ids])
+        metadata = validate_run_metadata_for_ids(self._run_metadata, self._run_ids)
         start = self._persisted_sequence
         return {'session_id': self.session_id, 'revision': self.revision,
                 'base_sequence': start, 'last_sequence': len(self._events),
@@ -392,7 +414,6 @@ class DST:
         return facts
 
     def as_dict(self) -> Dict[Text, Any]:
-        from cota.run_metadata import validate_run_metadata
         metadata = validate_run_metadata(self._run_metadata, self._events)
         facts = self._facts(self._events)
         state = self.state_dict()
@@ -406,14 +427,13 @@ class DST:
 
     @classmethod
     def from_events(cls, session_id, events, agent=None, *, snapshot=None, revision=0, run_metadata=None):
-        from cota.run_metadata import validate_run_metadata
         metadata = validate_run_metadata(run_metadata if run_metadata is not None else {}, events)
         facts = cls._facts(events)
         tracker = cls(session_id, agent)
         tracker._run_metadata = metadata
         start = 0
         if snapshot is not None:
-            from cota.snapshots import usable_snapshot
+            from cota.store.snapshots import usable_snapshot
             if usable_snapshot(snapshot, session_id, facts):
                 start = snapshot['last_sequence']
                 tracker._snapshot_sequence = start
@@ -426,9 +446,8 @@ class DST:
                     setattr(tracker, '_' + name, state[name])
                 tracker._context_messages = freeze_json(tracker._context_messages)
                 tracker._created_at, tracker._updated_at = state['created_at'], state['updated_at']
-                by_id = {event.event_id: event for event in tracker._events}
-                tracker._latest_user_event = by_id.get(state['latest_user_event_id'])
-                tracker._latest_bot_event = by_id.get(state['latest_bot_event_id'])
+                tracker._latest_user_event = tracker._event_map.get(state['latest_user_event_id'])
+                tracker._latest_bot_event = tracker._event_map.get(state['latest_bot_event_id'])
                 for fact in facts[:start]:
                     tracker._hash_fact(fact)
                 tracker._seal_state()

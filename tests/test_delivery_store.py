@@ -149,7 +149,7 @@ async def test_memory_preparation_failure_commits_neither_reply_nor_delivery(mon
     dst.append_event(BotUtterEvent('new reply'))
     def fail_rows(*args):
         raise RuntimeError('injected preparation failure')
-    monkeypatch.setattr('cota.store.delivery_rows', fail_rows)
+    monkeypatch.setattr('cota.store.memory.delivery_rows', fail_rows)
     with pytest.raises(RuntimeError, match='injected'):
         await store.save(dst, delivery_target=TARGET)
     assert (await store.load('s')).as_dict() == before

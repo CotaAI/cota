@@ -496,9 +496,9 @@ class Application:
             raise ValueError('Invalid history cursor or limit')
         metadata = await self.store.session_metadata(session_id)
         through = (metadata or {}).get('last_sequence', 0)
-        events = await self.store._query_events(session_id, kinds=('user_utter', 'bot_utter'),
-            before_sequence=min(before, through + 1) if before is not None else through + 1,
-            descending=True, limit=limit + 1)
+        end = min(before, through + 1) if before is not None else through + 1
+        events = [] if end == 0 else await self.store.utterances(
+            session_id, before=end, latest=True, limit=limit + 1)
         messages = [message_record(session_id, event) for event in reversed(events[:limit])]
         return {'messages': messages, 'through': through,
                 'cursor': messages[0]['sequence'] if messages else 0, 'has_more': len(events) > limit}
@@ -512,8 +512,7 @@ class Application:
             _identifier('exclude_sender', exclude_sender)
         metadata = await self.store.session_metadata(session_id)
         through = (metadata or {}).get('last_sequence', 0)
-        events = await self.store._query_events(session_id, kinds=('user_utter', 'bot_utter'),
-            before_sequence=through + 1, descending=True, limit=1)
+        events = await self.store.utterances(session_id, before=through + 1, latest=True, limit=1)
         last = message_record(session_id, events[0]) if events else None
         unread = await self.store.message_count(session_id, after=after, through=through,
                                                 exclude_sender=exclude_sender)

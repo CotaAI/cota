@@ -34,8 +34,8 @@ def execution_view(canonical, trigger_id):
 
 
 async def validate_session_mode(store, session_id, mode):
-    first = await store._query_events(session_id, kinds=('user_utter',), limit=1)
-    if first and (first[0]['payload'].get('metadata') or {}).get('mode', 'direct') != mode:
+    first = await store.first_user_utter(session_id)
+    if first and (first['payload'].get('metadata') or {}).get('mode', 'direct') != mode:
         raise ValueError('Conversation mode changed; create a new session')
 
 

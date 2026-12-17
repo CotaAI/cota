@@ -15,7 +15,8 @@
 | Pi worker | `cota/runtime/pi/` | 官方 Agent Core 循环；复用 coding-agent 的 Skill loader 与八个官方工具工厂 |
 | DST | `cota/dst.py` | `apply_event()` 驱动状态和上下文投影；记录运行中的事实，不替代存储后端 |
 | Event / Trace | `cota/events/`、`trace.py`、`runtime/pi_trace.py` | 稳定事实契约、来源关联与按 run 聚合；无独立 Action 层 |
-| Store / Snapshot | `cota/store.py`、`snapshots.py`、`inputs.py`、`run_metadata.py` | 事件追加、恢复缓存、输入去重、运行资源目录和历史查询 |
+| Store / Snapshot | `cota/store/base.py`、`memory.py`、`sql.py`、`models.py`、`snapshots.py` | 统一事件追加、历史查询和快照恢复。MemoryStore 与 SQLStore 分别实现存储，SQL 表定义集中在 models.py |
+| 输入与执行持久化 | `cota/store/admission.py`、`cota/store/execution.py`、`cota/inputs.py`、`cota/run_metadata.py` | 输入去重与回执、执行归属检查、隔离执行合并、运行资源目录校验 |
 | Policy | `cota/policy/` | 对话案例解析、BM25 索引、policy_guidance 工具与结构化检索结果 |
 | Evaluation | `cota/evaluation/` | 独立执行对话验证、LLM Judge、进度、证据与报告、重评和版本对比；不向 Bot 注入评测要求，不自动优化 Bot |
 | 标注文件接口 | `cota/annotation_files.py`、`annotation_cli.py` | 对话导出为编辑草稿，导入校验成 Policy；不写人工标注 Event |
@@ -24,7 +25,7 @@
 | MCP / 工具进程 | `cota/executor/mcp/`、`tool_process.py`、`tool_servers/` | 真实工具能力和独立依赖进程；负责连接与进程生命周期 |
 | UserMemory | `cota/executor/user_memory.py` | 按 user_id 的跨会话偏好；不同于 Store 的会话事件 |
 | LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；只读知识源、query_knowledge 委派和 Policy 检索 |
-| Channel / DeliveryDispatcher | `cota/channels/`、`delivery_store.py` | web、feishu、cmdline 的接入与输出；飞书回复持久化重试 |
+| Channel / DeliveryDispatcher | `cota/channels/`、`cota/store/delivery.py` | web、feishu、cmdline 的接入与输出，以及回复投递记录与重试 |
 | Server | `cota/server/app.py`、`http.py`、`lifecycle.py` | `create_app` 组装单个 Sanic 服务，统一处理请求限制、跨域、错误响应、健康检查和启停 |
 | Web 与管理接口 | `cota/server/web.py`、`sessions.py` | Web 开启时挂载聊天、附件和 WebSocket 接口。管理读接口需显式授权，诊断数据还需单独授权 |
 | 可选聊天应用 | `cota/webapp/` | 访客、会话列表、群成员与页面；独立应用数据库，不复制对话正文 |

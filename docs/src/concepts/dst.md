@@ -103,7 +103,9 @@ events = await agent.store.events("alice-demo", after_sequence=0, limit=100)
 
 这些查询用于应用或受信任的诊断代码；不存在的会话 `load()` 返回 `None`。面向用户的 Web 历史只暴露对话消息，不直接导出原始工具结果和 debug 数据。输入 `message_id` 用于去重；同一标识携带不同内容或身份会被视为冲突。
 
-实现入口：`cota/dst.py`、`cota/store.py`、`cota/events/event.py`、`cota/events/context.py`、`cota/snapshots.py`、`cota/delivery_store.py`。
+应用可用 `Store.utterances()` 按序号分页查询对话。群聊通过 `first_user_utter(session_id)` 确认会话模式，定时任务通过 `latest_bot_utter(session_id, run_id)` 读取该次执行的最后一条回复。这些查询都无需恢复整个 DST。
+
+状态和事件投影见 `cota/dst.py`、`cota/events/event.py`、`cota/events/utils/context.py`。持久化的公共入口是 `cota.store`，读写、快照和投递分别由 `cota/store/base.py`、`cota/store/snapshots.py` 和 `cota/store/delivery.py` 实现。
 
 相关文档：[执行流程](execution-flow.md) · [Message](message.md) · [用户记忆](../components/user_memory.md) · [Endpoints 配置](../configuration/endpoints.md) · [可靠投递](../deployment/delivery.md)
 
@@ -111,7 +113,9 @@ events = await agent.store.events("alice-demo", after_sequence=0, limit=100)
 
 `apply_event()` 验证新事实、更新派生状态，并增量推进事件前缀的规范 JSON 哈希。运行时 `Store.save()` 只序列化未提交事件，在事务中检查 revision、已保存前缀和不可变 run metadata，追加事件及相应 outbox。没有新事实或资源元数据时不写入，也不增加 revision。普通提交不读取旧快照或恢复整个 DST。
 
-隔离执行通过 `save_execution()` 合并回主会话：同一执行生命周期内复用已验证的会话与提交游标，revision 改变时重新加载，因而不会覆盖期间收到的新输入。缓存随执行对象释放；进程重启仍从数据库恢复。原始事件和现有哈希格式不变，运行结束及事件间隔的快照规则继续生效。`load()`、导出及按需状态检查仍完整验证已保存事件，不能用运行时缓存代替恢复校验。
+Store 写入成功后，`DST.mark_persisted()` 只确认本次实际写入的事件序号。写入期间新增的事件会留到下一次提交。
+
+隔离执行通过 `save_execution()` 合并回主会话。等待会话锁之前，`DST.execution_checkpoint()` 固定本次的事件范围、哈希和运行元数据。Store 在同一次执行中复用已验证的会话和提交游标，revision 改变时重新加载，保留期间收到的新输入。若同一运行的资源记录冲突，整次合并失败。缓存随执行对象释放，进程重启时从数据库恢复。
 
 模型诊断的大字段保存在独立的 `model_debug_bodies` 表，按会话、请求和字段定位；`model_debug` 保存可更新的状态、计时与索引。正文写入一次，适配器输入可升级为实际供应商请求；后续状态与 Event 关联更新不重复写图片正文。读取时合并成原来的完整诊断 JSON。该表首次打开数据库时创建，不需要删除现有会话数据库，也不参与 DST 恢复。
 

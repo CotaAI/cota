@@ -206,6 +206,6 @@ channels:
 
 飞书需安装可选依赖。`allow_from: []` 的权限语义为拒绝所有人，`["*"]` 允许全部用户，其他列表只允许指定用户。标准 ChannelManager 启动时还会拒绝已启用飞书的缺省或空列表，因此实际接入需填写允许用户。群聊的 dialogue mode 和身份校验见 [飞书部署](../deployment/feishu.md)。内置 [Web app](../deployment/chat-app.md) 是可选界面，不是启动 Bot 服务的必需项。
 
-实现入口：`cota/agent.py`、`cota/store.py`、`cota/llm/factory.py`、`cota/cli/run.py`、`cota/server/app.py`、`cota/server/web.py`。
+配置加载与服务启动见 `cota/agent.py`、`cota/llm/factory.py`、`cota/cli/run.py`、`cota/server/app.py`、`cota/server/web.py`。Store 类型由 `cota/store/base.py` 中的 `Store.create()` 选择，SQL 连接与表结构检查见 `cota/store/sql.py`。
 
 相关文档：[配置总览](overview.md) · [Agent 配置](agent.md) · [用户记忆](../components/user_memory.md) · [应用 API](../deployment/api.md)

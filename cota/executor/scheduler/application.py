@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from cota.channels.events import InboundMessage
 from cota.conversation import message_record
-from cota.delivery_store import validate_target
+from cota.store.delivery import validate_target
 
 from .backend import BotScheduler
 
@@ -74,8 +74,7 @@ class ScheduledRuns:
             if item.get('delivery') == 'outbox':
                 item['delivery'] = await self.app.store.delivery_summary(item['session_id'])
             if i < 3 and item.get('run_id'):
-                reply = await self.app.store._query_events(item['session_id'], run_id=item['run_id'],
-                    kinds=('bot_utter',), descending=True, limit=1)
+                reply = await self.app.store.latest_bot_utter(item['session_id'], item['run_id'])
                 if reply:
-                    item['reply_preview'] = message_record(item['session_id'], reply[0])['text'][:500]
+                    item['reply_preview'] = message_record(item['session_id'], reply)['text'][:500]
         return result

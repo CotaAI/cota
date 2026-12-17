@@ -28,6 +28,33 @@ async def test_no_change_keeps_revision_and_updated_at(store):
 
 
 @pytest.mark.asyncio
+async def test_sql_acknowledges_only_the_written_snapshot_prefix(tmp_path):
+    store = SQLStore(db=str(tmp_path / 'checkpoint.db'), snapshot_interval=2)
+    try:
+        dst = DST('s', None)
+        dst.append_event(UserUtterEvent('first'))
+        dst.append_event(BotUtterEvent('reply'))
+        io = store._io
+
+        async def append_before_ack(*args):
+            revision = await io(*args)
+            dst.append_event(UserUtterEvent('during write'))
+            return revision
+
+        with patch.object(store, '_io', append_before_ack):
+            await store.save(dst)
+        assert dst.commit_data()['base_sequence'] == 2
+        assert [e['payload']['text'] for e in dst.commit_data()['events']] == ['during write']
+        await store.save(dst)
+        restored = await store.load('s')
+        assert restored.commit_data()['events'] == []
+        assert restored.commit_data()['snapshot_sequence'] == 2
+        assert restored.state_dict() == dst.state_dict()
+    finally:
+        store.engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_append_does_not_export_or_replay_full_history(store):
     dst = DST('s', None)
     dst.append_event(UserUtterEvent('large evidence'))
