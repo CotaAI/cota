@@ -14,6 +14,23 @@ def inbound(session, content):
     return InboundMessage('test', 'user', session, content)
 
 
+async def test_failed_claim_releases_reserved_capacity(monkeypatch):
+    runner = ChannelRunner({}, None, max_pending=1)
+    await runner.start()
+    try:
+        with monkeypatch.context() as patch:
+            def reject(*args):
+                raise ValueError('claim failed')
+            patch.setattr(runner.store, 'claim_input', reject)
+            with pytest.raises(ValueError, match='claim failed'):
+                await runner.submit(inbound('a', 'first'))
+        await asyncio.wait_for(runner.wait_for_capacity(), 1)
+        result = await runner.submit(inbound('b', 'second'), AsyncMock(return_value='ok'))
+        assert await result == 'ok'
+    finally:
+        await runner.stop()
+
+
 @pytest.mark.asyncio
 async def test_session_fifo_does_not_reserve_other_session_capacity():
     runner = ChannelRunner({}, None, concurrency=2, max_pending=8)

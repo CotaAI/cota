@@ -38,13 +38,15 @@ async def test_explicit_capacity_evicts_queued_background_not_running_work():
     try:
         active = await runner.submit(inbound('a', 'active'), lambda _: release.wait())
         await asyncio.sleep(0)
-        background = await runner.submit(inbound('b', 'optional'), lambda _: release.wait(), background=True)
+        optional = inbound('b', 'optional')
+        background = await runner.submit(optional, lambda _: release.wait(), background=True)
         first = await runner.submit(inbound('c', 'explicit'), lambda _: asyncio.sleep(0))
         assert background.cancelled()
         assert not active.cancelled()
         release.set()
         await asyncio.gather(active, first)
-        assert runner._pending == 0 and not runner._background
+        assert runner._pending == 0
+        assert await runner.store.input_receipt(optional.session_key, optional.message_id) is None
     finally:
         release.set()
         await runner.stop()

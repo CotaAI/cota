@@ -1,7 +1,6 @@
 """Bounded session execution: foreground FIFO, optional background work last."""
 
 import asyncio
-from collections import deque
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional
 
 from loguru import logger
@@ -11,11 +10,10 @@ from .base import BaseChannel
 from .manager import ChannelManager
 from .queue import MessageBus
 from .events import InboundMessage, OutboundMessage
+from .turns import Handler, Turn, TurnQueue
 
 if TYPE_CHECKING:
     from cota.agent import Agent
-
-Handler = Callable[[InboundMessage], Awaitable[Any]]
 
 
 class ChannelRunner:
@@ -49,12 +47,8 @@ class ChannelRunner:
         self.concurrency = concurrency
         self.max_pending = max_pending
         self.shutdown_timeout = shutdown_timeout
-        self._sessions = {}
-        self._ready = deque()
-        self._active = {}
-        self._active_turns = {}
-        self._results = set()
-        self._background = set()
+        self._turns = TurnQueue()
+        self._active: dict[str, asyncio.Task] = {}
         self._pending = 0
         self._capacity = asyncio.Event()
         self._capacity.set()
@@ -129,98 +123,72 @@ class ChannelRunner:
                 first = next((key for key in self._deferred_inputs if key[0] == inbound.session_key), None)
                 if first is not None and first != (inbound.session_key, inbound.message_id):
                     raise asyncio.QueueFull  # retain this session's deferred FIFO
-            if self._pending >= self.max_pending:
-                if background or not self._evict_background():
-                    raise asyncio.QueueFull
-            # Reserve before the durable append yields to another session.
-            self._pending += 1
-            if self._pending >= self.max_pending:
-                self._capacity.clear()
+            self._reserve_slot(background)
             try:
                 if prepare is not None:
                     await prepare()
                 if not self._running:
                     raise RuntimeError("Channel runner stopped during admission")
+                result = asyncio.get_running_loop().create_future()
+                self.store.claim_input(inbound, result)
             except BaseException:
-                self._pending -= 1
-                self._capacity.set()
+                self._release_slot()
                 raise
-            result = asyncio.get_running_loop().create_future()
             result.add_done_callback(self._observe_result)
-            self.store.claim_input(inbound, result)
-            self._results.add(result)
-            if background:
-                self._background.add(result)
-            key = inbound.session_key
-            if key not in self._sessions:
-                self._sessions[key] = deque()
-                self._ready.append(key)
-            queue = self._sessions[key]
-            turn = (inbound, handler, result)
-            if background:
-                queue.append(turn)
-            else:
-                index = next((i for i, item in enumerate(queue) if item[2] in self._background), len(queue))
-                queue.insert(index, turn)
+            self._turns.push(Turn(inbound, handler, result, background))
             self._pump()
             return result
 
-    def has_foreground(self, session_id):
-        """Whether this conversation already has an explicit request to serve."""
-        active = self._active_turns.get(session_id)
-        return bool((active and active[2] not in self._background)
-                    or any(turn[2] not in self._background for turn in self._sessions.get(session_id, ()))
-                    or any(key[0] == session_id for key in self._deferred_inputs))
+    def _reserve_slot(self, background):
+        # Reserve before the durable append yields to another session.
+        if self._pending >= self.max_pending:
+            evicted = None if background else self._turns.pop_background()
+            if evicted is None:
+                raise asyncio.QueueFull
+            self._cancel_turn(evicted)
+        self._pending += 1
+        if self._pending >= self.max_pending:
+            self._capacity.clear()
 
-    def _evict_background(self):
-        for queue in list(self._sessions.values()):
-            for turn in reversed(queue):
-                if self.discard_background(turn[2]):
-                    return True
-        return False
+    def _release_slot(self):
+        self._pending -= 1
+        self._capacity.set()
+
+    def _release_turn(self, turn):
+        self.store.finish_input(turn.inbound)
+        self._release_slot()
+
+    def _cancel_turn(self, turn):
+        self._release_turn(turn)
+        turn.result.cancel()
+
+    def has_foreground(self, session_id):
+        """Include recorded mentions that are still waiting for admission."""
+        return self._turns.has_foreground(session_id) or any(
+            key[0] == session_id for key in self._deferred_inputs)
 
     def discard_background(self, result):
-        """Drop queued optional work and release its claim before notifying callers.
-
-        False means it already entered the execution slot (or finished). The
-        owner must then await Runner's result, including its finally cleanup.
-        """
-        if result not in self._background:
+        """Release a queued optional turn before notifying its caller."""
+        if result is None or (turn := self._turns.pop_background(result)) is None:
             return False
-        for key, queue in list(self._sessions.items()):
-            for turn in queue:
-                if turn[2] is not result:
-                    continue
-                queue.remove(turn)
-                self.store.finish_input(turn[0])
-                self._background.discard(result)
-                self._pending -= 1
-                self._capacity.set()
-                if not queue and key not in self._active:
-                    self._sessions.pop(key)
-                    self._ready.remove(key)
-                result.cancel()
-                return True
-        return False
+        self._cancel_turn(turn)
+        return True
 
-    def _observe_result(self, result):
-        self._results.discard(result)
-        if not result.cancelled():
-            error = result.exception()
-            if error is not None:
-                logger.error(f"Channel message failed: {error}")
+    @staticmethod
+    def _observe_result(result):
+        if not result.cancelled() and (error := result.exception()) is not None:
+            logger.error(f"Channel message failed: {error}")
 
     def _pump(self):
-        while self._running and self._ready and len(self._active) < self.concurrency:
-            key = next((key for key in self._ready
-                        if self._sessions[key][0][2] not in self._background), self._ready[0])
-            self._ready.remove(key)
-            turn = self._sessions[key].popleft()
-            self._active_turns[key] = turn
+        while self._running and len(self._active) < self.concurrency:
+            item = self._turns.take()
+            if item is None:
+                return
+            key, turn = item
             self._active[key] = asyncio.create_task(self._run_turn(key, turn))
 
     async def _run_turn(self, key, turn):
-        inbound, handler, result = turn
+        inbound, handler, result = turn.inbound, turn.handler, turn.result
         try:
             if result.cancelled():
                 return
@@ -242,30 +210,16 @@ class ChannelRunner:
             else:
                 logger.error(f"Channel message failed after result cancellation: {error}")
         finally:
-            self.store.finish_input(inbound)
-            self._background.discard(result)
-            self._active.pop(key, None)
-            self._active_turns.pop(key, None)
-            self._pending -= 1
-            self._capacity.set()
-            queue = self._sessions.get(key)
-            if queue:
-                self._ready.append(key)
-            else:
-                self._sessions.pop(key, None)
+            self._active.pop(key)
+            self._turns.finish(key)
+            self._release_turn(turn)
             self._pump()
 
     async def stop(self, *, graceful=False) -> None:
         self._running = False
         self._capacity.set()
-        for queue in self._sessions.values():
-            for inbound, _, result in queue:
-                self.store.finish_input(inbound)
-                self._background.discard(result)
-                result.cancel()
-                self._pending -= 1
-            queue.clear()
-        self._ready.clear()
+        for turn in self._turns.drain():
+            self._cancel_turn(turn)
         tasks = list(self._active.values())
         if self._processor_task:
             self._processor_task.cancel()
@@ -290,14 +244,8 @@ class ChannelRunner:
         # A task cancelled before its first instruction cannot run its finally.
         for key, task in list(self._active.items()):
             if task.done():
-                inbound, _, result = self._active_turns.pop(key)
-                self.store.finish_input(inbound)
-                self._background.discard(result)
-                result.cancel()
                 self._active.pop(key)
-                self._pending -= 1
-        self._sessions.clear()
-        self._ready.clear()
+                self._cancel_turn(self._turns.finish(key))
         self._deferred_inputs.clear()
         if self.channel_manager:
             await self.channel_manager.stop_all()
