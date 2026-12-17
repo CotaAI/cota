@@ -134,7 +134,7 @@ async def test_prepare_uses_canonical_history_and_only_image_references(mock_age
     from cota.runtime.pi_runtime import PiAgentRuntime
     dst = history(mock_agent)
     runtime = PiAgentRuntime(mock_agent, dst, 'images')
-    prepared = await runtime._prepare({'native': native, 'nativeTools': [], 'extensionTools': [],
+    prepared = await runtime._requests.handle('prepare', {'native': native, 'nativeTools': [], 'extensionTools': [],
                                        'messages': [{'role': 'user', 'content': 'forged'}]})
     assert prepared['imageResources'][0]['id'] == 'sha256:' + hashlib.sha256(b'original image').hexdigest()
     assert image()['data'] not in json.dumps(prepared)
@@ -226,16 +226,16 @@ async def test_dynamic_template_values_change_only_runtime_context_after_recover
     dst.append_event(Event('user_context_updated', {'user_id': 'u', 'context': {'city': 'Beijing'}}))
     dst.append_event(UserUtterEvent('first question'))
     first = PiAgentRuntime(mock_agent, dst, 'template', prompt=prompt)
-    first._system_prompt = first._build_system_prompt()
+    first._context.bind_prompt(first.prompt)
     payload = {'native': True, 'nativeTools': [], 'extensionTools': []}
-    before = await first._prepare(payload)
+    before = await first._requests.handle('prepare', payload)
     await store.save(dst)
     restored = await store.load('template', agent=mock_agent)
     restored.append_event(Event('user_context_updated', {'user_id': 'u', 'context': {'city': 'Shanghai'}}))
     restored.append_event(UserUtterEvent('second question'))
     second = PiAgentRuntime(mock_agent, restored, 'template', prompt=prompt)
-    second._system_prompt = second._build_system_prompt()
-    after = await second._prepare(payload)
+    second._context.bind_prompt(second.prompt)
+    after = await second._requests.handle('prepare', payload)
     assert before['systemPrompt'] == after['systemPrompt']
     assert 'A test bot' in before['systemPrompt']
     assert 'Beijing' in before['runtimeContext'] and 'Shanghai' in after['runtimeContext']

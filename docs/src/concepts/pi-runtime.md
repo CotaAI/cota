@@ -34,6 +34,13 @@ COTA_RUNTIME_DIR="$PWD/.build/pi-runtime" python -m build
 
 当前发布 target 为 macOS arm64/x64 和 Linux arm64/x64，必须在对应平台原生构建，不能把一个平台的 bundle 用于另一个平台的 wheel。`.github/workflows/runtime-wheels.yml` 为这些 target 设置原生 runner，构建后在新 venv 安装 wheel、运行 `pip check`，再从源码目录外执行 `scripts/smoke_installed.py`。smoke 隐藏系统 Node/npm 并禁止运行时网络，验证内置 runtime、模板和离线执行。发布步骤见 [发布流程](https://github.com/CotaAI/cota/blob/main/docs/releases/README.md)。
 
+## 如何跟踪一轮执行
+
+1. `PiAgentRuntime` 检查上轮是否结束和输入是否重复。它先在 DST 中记录 `run_started` 并确定渠道发送能力，提交成功后再绑定定时任务和应用上下文工具，随后启动 Pi。群聊以触发本轮的消息确定发言人，即使本轮可见的历史中已有其他人发言。
+2. `PiBridge` 管理 Node 进程和通信。`PiRequests.handle()` 处理 worker 发来的请求。排查某次调用时，可以直接在 `pi_requests.py` 中搜索请求名。
+3. 收到 `prepare` 时，`TurnContext` 从 DST 生成工作消息，`TurnTools` 提供当前工具声明。收到 `compact` 时，`TurnContext` 校验消息范围，`PiRequests` 提交压缩事件后才返回更新的工作消息。
+4. `PiAgentRuntime` 在正常结束时提交 `run_finished`。发生异常时，先结束流式预览和仍在进行的模型记录，再记录本轮失败或中断。如果保存已失败，本轮不会重试保存或发布未提交的回复。内存中的失败记录和 Store 上次成功提交的状态此时可能不同。
+
 ## Python 与 Node 的边界
 
 `PiBridge` 为每轮启动 worker，通过 JSON-lines 交换带确认的请求和独立的流式通知。普通 `openai` 端点由 Pi 官方 provider 在 Node 内直接组装请求并读取 SSE；主对话和压缩摘要走同一模型通道。Cota 在 `prepareRequest` 提供已提交上下文、运行时信息与工具范围，通过 `onPayload` 观察实际请求，并接收完整模型输出和执行事实。Python 专用的 `custom`、`openai-rag` 端点继续使用其适配器传输，不伪装成流式接口，也不引入另一套 Agent 循环。
@@ -150,6 +157,6 @@ Cota 的 Pi 适配层按 `max_iterations` 跟踪决策预算；普通请求不�
 
 运行记录查看 Cota Store / Trace；原始模型请求诊断属于单独的 debug 数据，不应把 Pi 目录当会话数据库。
 
-实现入口：`cota/runtime/pi_bridge.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi_tools.py`、`cota/runtime/pi_images.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi/model.mjs`、`cota/runtime/pi_models.py`、`cota/runtime/pi/skills.mjs`、`cota/runtime/pi/tools.mjs`、`cota/runtime/pi_distribution.py`。
+实现入口：`cota/runtime/pi_bridge.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi_requests.py`、`cota/runtime/pi_context.py`、`cota/runtime/pi_tools.py`、`cota/runtime/pi_images.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi/model.mjs`、`cota/runtime/pi_models.py`、`cota/runtime/pi/skills.mjs`、`cota/runtime/pi/tools.mjs`、`cota/runtime/pi_distribution.py`。
 
 相关文档：[执行流程](execution-flow.md) · [DST](dst.md) · [Skills](../skills/overview.md) · [Tool 适配](tool-adapters.md)

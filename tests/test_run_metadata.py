@@ -35,10 +35,10 @@ async def test_discovery_is_metadata_and_does_not_change_state(store, mock_agent
     runtime = PiAgentRuntime(mock_agent, dst, 's', checkpoint=store.save, store=store)
     payload = {'skills': [{'name': 'weather', 'filePath': '/skills/weather/SKILL.md'}],
                'diagnostics': [{'message': 'fixture warning'}]}
-    await runtime._handle_request('skills_loaded', payload)
+    await runtime._requests.handle('skills_loaded', payload)
     assert dst.state_dict() == state
     assert list(dst.events) == events
-    assert runtime._available_skills == ['weather']
+    assert dst.run_metadata['r']['available_skills'] == ['weather']
     metadata = (await store.run_metadata('s', 'r'))
     assert metadata['available_skills'] == ['weather']
     assert metadata['deploy'] == 'personal'
@@ -106,7 +106,7 @@ async def test_discovery_diagnostics_persist_without_invoking_retrieval(store, m
     dst = start()
     runtime = PiAgentRuntime(mock_agent, dst, 's', checkpoint=store.save, store=store)
     payload = {'skills': [], 'diagnostics': [{'message': 'invalid SKILL.md'}]}
-    await runtime._handle_request('skills_loaded', payload)
+    await runtime._requests.handle('skills_loaded', payload)
     discovery = (await store.run_metadata('s', 'r'))['discovery']
     assert {k: v for k, v in discovery.items() if k != 'tools'} == payload
     assert discovery['tools']
@@ -135,7 +135,7 @@ async def test_tool_inventory_records_initial_policy_without_refreshing_history(
     runtime = PiAgentRuntime(mock_agent, dst, 's', store=store, checkpoint=store.save)
     native = {'available': ['read', 'write', 'edit', 'ls', 'bash'],
               'unavailable': {'find': 'fd missing', 'grep': 'rg missing', 'powershell': 'Windows only'}}
-    await runtime._handle_request('skills_loaded', {'skills': [], 'nativeTools': native})
+    await runtime._requests.handle('skills_loaded', {'skills': [], 'nativeTools': native})
     initial = (await store.run_metadata('s', 'r'))['discovery']['tools']
     tools = {item['name']: item for item in initial}
     assert tools['find'] == {'name': 'find', 'source': 'pi', 'available': False, 'reason': 'fd missing'}

@@ -109,7 +109,7 @@ async def test_native_provider_timeout_classification_survives_runtime_boundary(
     from cota.runtime.pi_runtime import ModelCallError
     dst = DST('s', mock_agent)
     runtime = PiAgentRuntime(mock_agent, dst, 's')
-    runtime._models.last_error_type = 'TimeoutError'
+    runtime._requests.models.last_error_type = 'TimeoutError'
     runtime._run = AsyncMock(side_effect=PiModelError('private upstream details'))
     with pytest.raises(ModelCallError) as caught:
         await runtime.run()

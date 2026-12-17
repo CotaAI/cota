@@ -245,7 +245,7 @@ class TestPiContextBudget:
         current = dst.context_messages[2:]
         messages = [{'role': 'system', 'content': 'current policy'}] + dst.context_messages
         agent._llm_mock.generate_chat.return_value = {'content': 'old summary'}
-        projected = (await runtime._handle_request('compact', {
+        projected = (await runtime._requests.handle('compact', {
             'summary': 'old summary',
             'replaced_message_ids': [m['cotaEventId'] for m in dst.context_messages[:2]],
             'first_kept_id': current[0]['cotaEventId'],

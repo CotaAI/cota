@@ -95,7 +95,8 @@ async def test_processor_stream_callback_independent_of_durable_callback(mock_ag
     callback = AsyncMock()
     processor.set_stream_callback(callback)
     runtime = await processor._create_runtime('s')
-    assert runtime._stream_callback is callback
+    await runtime._requests.handle('stream', {'text': 'preview'})
+    callback.assert_awaited_once_with({'text': 'preview', 'session_id': 's', 'run_id': None})
 
 
 async def test_application_binds_stream_to_actual_channel_session(mock_agent):

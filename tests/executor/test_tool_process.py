@@ -227,7 +227,7 @@ async def test_pi_calls_registered_process_and_records_result(mock_agent, proces
         dst.append_event(Event('run_started', {'input_event_id': dst.latest_user_event.event_id}, run_id='blocked-run'))
         dst.append_event(Event('tool_started', {'tool_call_id': 'bad', 'tool': 'report', 'arguments': {'value': 8}}))
         runtime = PiAgentRuntime(mock_agent, dst, 's', checkpoint=store.save)
-        result = await runtime._execute_tool({'name': 'report', 'args': {'value': 8}, 'toolCallId': 'bad'})
+        result = await runtime._requests.handle('tool', {'name': 'report', 'args': {'value': 8}, 'toolCallId': 'bad'})
         assert result['isError']
         assert 'not allowed' in result['content'][0]['text']
     finally:

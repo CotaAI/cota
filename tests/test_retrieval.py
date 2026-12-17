@@ -138,8 +138,8 @@ class TestMatchMetadata:
 class TestToolContextHint:
     @staticmethod
     def _hint(name, args, result):
-        from cota.runtime.pi_runtime import PiAgentRuntime
-        return PiAgentRuntime._tool_context_hint(name, args, result)
+        from cota.runtime.pi_context import tool_context_hint
+        return tool_context_hint(name, args, result)
 
     def test_policy_reads_hits_from_details(self):
         result = {'content': [{'type': 'text', 'text': 'policies'}], 'details': {'hits': 2}}

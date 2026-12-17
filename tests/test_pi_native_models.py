@@ -293,8 +293,8 @@ async def test_native_prepare_includes_summarized_history(mock_agent):
     dst.append_event(UserUtterEvent('hello'))
     dst.append_event(Event('run_started', {}, run_id='r'))
     runtime = PiAgentRuntime(mock_agent, dst, 's')
-    runtime._system_prompt = 'You are helpful.'
-    prepared = await runtime._prepare({'native': True, 'skillPrompt': 'Skills', 'toolPrompt': '',
+    runtime._context.system_prompt = 'You are helpful.'
+    prepared = await runtime._requests.handle('prepare', {'native': True, 'skillPrompt': 'Skills', 'toolPrompt': '',
                                        'nativeTools': [], 'extensionTools': []})
     assert 'messages' in prepared
     assert prepared['systemPrompt'] == 'You are helpful.Skills'
@@ -504,7 +504,7 @@ async def test_custom_prepare_projects_attachments_without_reading_pixels(mock_a
     dst.append_event(UserUtterEvent('inspect', attachments=[item]))
     dst.append_event(Event('run_started', {}, run_id='image-run'))
     runtime = PiAgentRuntime(mock_agent, dst, 'images')
-    prepared = await runtime._prepare({'nativeTools': [], 'extensionTools': []})
+    prepared = await runtime._requests.handle('prepare', {'nativeTools': [], 'extensionTools': []})
     assert prepared['imageResources'][0]['id'] == item['id']
     assert prepared['messages'][1]['cotaAttachmentsHydrated'] is True
     mock_agent.files.read.assert_not_called()
@@ -517,7 +517,7 @@ async def test_custom_transport_passes_request_only_images_without_rehydration(m
     projected = [{'role': 'user', 'content': [{'type': 'text', 'text': 'Image pixels omitted: re-read to inspect.'}],
                   'cotaAttachments': [{'id': 'image', 'mime_type': 'image/png', 'size': 5}],
                   'cotaAttachmentsHydrated': True}]
-    await runtime._handle_request('model', {'messages': projected, 'systemPrompt': 'test', 'tools': []})
+    await runtime._requests.handle('model', {'messages': projected, 'systemPrompt': 'test', 'tools': []})
     sent = mock_agent._llm_mock.generate_chat.call_args.kwargs['messages']
     assert sent[1]['content'] == projected[0]['content']
 
@@ -563,10 +563,10 @@ async def test_attachment_resource_rpc_checks_current_integrity(mock_agent, tmp_
     dst = DST('images', mock_agent)
     dst.append_event(UserUtterEvent('inspect', attachments=[current]))
     runtime = PiAgentRuntime(mock_agent, dst, 'images')
-    await runtime._initial_context()
-    assert (await runtime._handle_request('image_resource', {'id': current['id']}))['type'] == 'image'
+    runtime._context.working_messages()
+    assert (await runtime._requests.handle('image_resource', {'id': current['id']}))['type'] == 'image'
     path.write_bytes(b'bad image')
-    assert 'error' in await runtime._handle_request('image_resource', {'id': current['id']})
+    assert 'error' in await runtime._requests.handle('image_resource', {'id': current['id']})
 
 
 @pytest.mark.asyncio

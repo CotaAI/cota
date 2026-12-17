@@ -29,11 +29,11 @@ async def test_in_place_policy_changes_can_revoke_but_not_expand_a_turn(mock_age
     runtime = PiAgentRuntime(mock_agent, dst, 's')
     payload = {'extensionTools': [{'function': {'name': 'web_fetch'}}]}
     policy.deny.clear()
-    assert (await runtime._prepare(payload))['tools'] == []
+    assert (await runtime._requests.handle('prepare', payload))['tools'] == []
     fresh = PiAgentRuntime(mock_agent, dst, 's')
-    assert (await fresh._prepare(payload))['tools'] == payload['extensionTools']
+    assert (await fresh._requests.handle('prepare', payload))['tools'] == payload['extensionTools']
     policy.deny.add('web_fetch')
-    assert (await fresh._prepare(payload))['tools'] == []
+    assert (await fresh._requests.handle('prepare', payload))['tools'] == []
 
 
 @pytest.mark.parametrize('key, names', [
@@ -45,7 +45,7 @@ async def test_rejects_worker_schemas_outside_bound_tools(mock_agent, key, names
     runtime = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')
     payload = {key: [{'function': {'name': name}} for name in names]}
     with pytest.raises(ValueError, match='Pi .*tool'):
-        await runtime._prepare(payload)
+        await runtime._requests.handle('prepare', payload)
 
 
 def test_bot_tool_policy_is_independent_of_skill_trace(mock_agent):

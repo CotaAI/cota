@@ -59,7 +59,7 @@ Cota 同时检查序列化体积（默认 32 MiB）、图片数量（默认8张�
 
 Cota 验证替换范围是当前上下文的准确前缀，保存 `context_compaction` 并提交 Store，再从 DST 重新准备工作投影。原始事件不删除；无须 AgentSession 或 Pi 会话文件。空摘要、截断、取消、提交失败时不继续模型/工具执行；无法缩减的单条输入或最近工具批次明确报错。旧摘要前的 usage 不用于新的上下文预算。模型容量优先来自 `endpoints.yml` 的 `context_window`，其次是 Pi 内置目录；未知型号使用标记为 fallback 的 65,536 token 运行预算，部署者可按供应商确认值覆盖。
 
-实现入口：`cota/processor.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi_trace.py`。
+实现入口：`cota/processor.py`、`cota/runtime/pi_runtime.py`、`cota/runtime/pi_requests.py`、`cota/runtime/pi_context.py`、`cota/runtime/pi/engine.mjs`、`cota/runtime/pi_trace.py`。
 
 相关文档：[DST 与 Store](dst.md) · [Pi runtime](pi-runtime.md) · [Skill 与 Policy](skill-policy.md) · [可靠投递](../deployment/delivery.md)
 

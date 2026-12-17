@@ -212,7 +212,7 @@ async def test_knowledge_read_releases_bridge_at_child_deadline(mock_agent):
     mock_agent.knowledge = SlowSource()
     runtime, _, _ = active_knowledge_call(mock_agent)
     try:
-        result = await asyncio.wait_for(runtime._handle_request('subagent_tool', {
+        result = await asyncio.wait_for(runtime._requests.handle('subagent_tool', {
             'toolCallId': 'knowledge', 'name': 'read_note', 'args': {'path': 'note.md'}, 'timeoutMs': 100,
         }), .5)
         assert entered.is_set() and not stopped.is_set()
@@ -229,14 +229,14 @@ async def test_abandoned_child_model_start_is_released_before_parent_resumes(moc
     store.enable_debug_log(tmp_path / 'debug.log')
     checkpoint = AsyncMock()
     runtime, start, args = active_knowledge_call(mock_agent, store=store, checkpoint=checkpoint)
-    child = await runtime._handle_request('model_begin', {'purpose': 'subagent', 'model': 'child',
+    child = await runtime._requests.handle('model_begin', {'purpose': 'subagent', 'model': 'child',
                                                           'toolCallId': 'knowledge'})
     checkpoint.assert_not_awaited()  # The parent tool's start is already committed.
-    await runtime._handle_request('tool_result', {'toolCallId': 'knowledge', 'name': 'query_knowledge',
+    await runtime._requests.handle('tool_result', {'toolCallId': 'knowledge', 'name': 'query_knowledge',
         'args': args, 'result': {'content': [{'type': 'text', 'text': 'Knowledge query timed out.'}],
                                  'details': {'status': 'timeout'}, 'isError': True}})
     diagnostic = await store.model_debug('cancel', child['request_id'])
     assert diagnostic['status'] == 'interrupted'
     assert diagnostic['parent_tool_event_id'] == start.event_id
-    assert not runtime._models.active
-    await runtime._handle_request('model_begin', {'purpose': 'dialogue', 'model': 'parent'})
+    assert not runtime._requests.models.active
+    await runtime._requests.handle('model_begin', {'purpose': 'dialogue', 'model': 'parent'})

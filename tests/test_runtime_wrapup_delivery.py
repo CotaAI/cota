@@ -76,7 +76,10 @@ async def test_send_message_preserves_actionable_size_error_details(mock_agent, 
 @pytest.mark.asyncio
 async def test_custom_text_only_closure_omits_empty_tool_parameters(mock_agent):
     runtime=PiAgentRuntime(mock_agent,DST('text-only',mock_agent),'text-only')
-    await runtime._call_llm([{'role':'user','content':'Summarize actual progress.'}],[])
+    await runtime._requests.handle('model', {
+        'messages': [{'role': 'user', 'content': 'Summarize actual progress.'}],
+        'systemPrompt': 'Answer briefly.', 'tools': [],
+    })
     parameters=mock_agent._llm_mock.generate_chat.call_args.kwargs
     assert 'tools' not in parameters and 'tool_choice' not in parameters
 

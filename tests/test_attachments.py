@@ -160,7 +160,7 @@ async def test_large_image_limit_is_explicit_to_the_model(mock_agent, tmp_path):
     item = mock_agent.files.put('s', 'u', 'large.png', b'\x89PNG\r\n\x1a\n' + b'x' * (2 * 1024 * 1024))
     dst = DST('s', mock_agent)
     dst.append_event(UserUtterEvent('看图', attachments=[item]))
-    messages = await PiAgentRuntime(mock_agent, dst, 's')._initial_context()
+    messages = PiAgentRuntime(mock_agent, dst, 's')._context.working_messages()
     assert 'image' in str(messages).lower() and 'limit' in str(messages).lower()
 
 
@@ -355,7 +355,7 @@ async def test_text_model_can_delegate_images_without_receiving_image_blocks(moc
     file = mock_agent.files.put('s', 'u', 'small.png', b'\x89PNG\r\n\x1a\nimage')
     dst = DST('s', mock_agent)
     dst.append_event(UserUtterEvent('请看图', attachments=[file]))
-    messages = await PiAgentRuntime(mock_agent, dst, 's')._initial_context()
+    messages = PiAgentRuntime(mock_agent, dst, 's')._context.working_messages()
     content = messages[0]['content']
     assert isinstance(content, list)
     assert not any(block['type'] == 'image' for block in content)

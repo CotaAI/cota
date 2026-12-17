@@ -16,7 +16,9 @@
 | TurnQueue | `cota/channels/turns.py` | 维护各会话的执行顺序，优先调度明确请求，只允许移除仍在排队的后台任务 |
 | GroupConversation / ParticipationJudge | `cota/group.py`、`participation.py` | 普通群消息记录、@ 响应、主动参与节流与过期判断 |
 | Processor | `cota/processor.py` | 区分独立输入与已入库输入，为每轮执行准备对话上下文、保存方式和回复渠道 |
-| PiAgentRuntime / PiBridge | `cota/runtime/pi_runtime.py`、`pi_bridge.py`、`execution.py` | 协调单轮执行、上下文投影、事件提交、JSONL 通信与本机运行归属 |
+| PiAgentRuntime | `cota/runtime/pi_runtime.py`、`execution.py` | 管理单轮执行归属、启动、提交、回复通知与异常收尾 |
+| PiBridge / PiRequests | `cota/runtime/pi_bridge.py`、`pi_requests.py` | PiBridge 管理进程、JSONL 通信和确认顺序，PiRequests 处理请求、模型观察和流式预览 |
+| TurnContext | `cota/runtime/pi_context.py`、`pi_images.py` | 根据本轮输入生成提示词和工作消息，按需引用图片，校验 Pi 返回的压缩范围 |
 | TurnTools | `cota/runtime/pi_tools.py` | 绑定当前输入的调度和发送能力，校验 Pi 工具清单，生成工具声明及执行前授权 |
 | Pi worker | `cota/runtime/pi/` | 官方 Agent Core 循环；复用 coding-agent 的 Skill loader 与八个官方工具工厂 |
 | DST | `cota/dst.py` | `apply_event()` 驱动状态和上下文投影；记录运行中的事实，不替代存储后端 |
