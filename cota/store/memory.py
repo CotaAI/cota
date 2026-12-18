@@ -4,6 +4,7 @@ import heapq
 from itertools import islice
 
 from .base import DEBUG_BODY_FIELDS, SESSION_PREVIEW_LENGTH, Store, event_header
+from .errors import StoreConflict
 from .delivery import MemoryDeliveryStore, delivery_rows, validate_target
 
 
@@ -14,6 +15,7 @@ class MemoryStore(MemoryDeliveryStore, Store):
         self.delivery_rows = {}
         self._delivery_ordinal = 0
         self.event_rows = {}
+        self._by_id = {}
         self.snapshots = {}
         self.model_records = {}
         self.run_records = {}
@@ -22,8 +24,20 @@ class MemoryStore(MemoryDeliveryStore, Store):
         return deepcopy(self.run_records.get(session_id, {}).get(run_id))
 
     async def event_by_id(self, session_id, event_id):
-        return deepcopy(next((event for event in self.event_rows.get(session_id, [])
-                              if event['event_id'] == event_id), None))
+        return deepcopy(self._by_id.get((session_id, event_id)))
+
+    def _append_rows(self, sid, rows):
+        self.event_rows.setdefault(sid, []).extend(rows)
+        self._by_id.update(((sid, row['event_id']), row) for row in rows)
+
+    async def _commit_group_input(self, metadata, row):
+        sid = metadata['session_id']
+        if self.sessions.get(sid, {}).get('revision', 0) != metadata['revision'] - 1:
+            raise StoreConflict(f'Concurrent session revision: {sid}')
+        if (sid, row['event_id']) in self._by_id:
+            raise ValueError(f"duplicate event_id: {row['event_id']}")
+        self._append_rows(sid, [deepcopy(row)])
+        self.sessions[sid] = metadata
 
     async def _save_model_debug(self, session_id, request_id, data):
         record = self.model_records.setdefault((session_id, request_id), {})
@@ -54,7 +68,7 @@ class MemoryStore(MemoryDeliveryStore, Store):
         for ordinal, row in enumerate(pending, self._delivery_ordinal + 1):
             row['id'] = ordinal
         # Prepare all fallible data before the atomic in-memory commit; no await.
-        self.event_rows.setdefault(dst.session_id, []).extend(new_events)
+        self._append_rows(dst.session_id, new_events)
         self.delivery_rows.update({(row['session_id'], row['event_id']): row for row in pending})
         self._delivery_ordinal += len(pending)
         self.sessions[dst.session_id] = metadata
@@ -109,12 +123,15 @@ class MemoryStore(MemoryDeliveryStore, Store):
 
     async def _query_events(self, session_id, *, kinds=None, run_id=None, after_sequence=0,
                             offset=0, limit=None, descending=False, before_sequence=None):
-        rows = [e for e in self.event_rows.get(session_id, [])
-                if e['sequence'] > after_sequence and (before_sequence is None or e['sequence'] < before_sequence) and (kinds is None or e['type'] in kinds)
-                and (run_id is None or e['run_id'] == run_id)]
+        events = self.event_rows.get(session_id, [])
+        end = len(events) if before_sequence is None else min(len(events), before_sequence - 1)
+        indices = range(after_sequence, end)
         if descending:
-            rows.reverse()
-        return deepcopy(rows[offset:offset + limit if limit is not None else None])
+            indices = reversed(indices)
+        rows = (events[i] for i in indices)
+        matching = (e for e in rows if (kinds is None or e['type'] in kinds)
+                    and (run_id is None or e['run_id'] == run_id))
+        return deepcopy(list(islice(matching, offset, offset + limit if limit is not None else None)))
 
     async def message_count(self, session_id, *, after=0, through=None, exclude_sender=None):
         return sum(1 for e in self.event_rows.get(session_id, [])

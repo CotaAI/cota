@@ -60,6 +60,14 @@ def user_content(event):
     return json.dumps(value, ensure_ascii=False)
 
 
+def group_backlog_start(messages):
+    """Only consecutive member messages after the last Pi turn or summary."""
+    start = len(messages)
+    while start and messages[start - 1]['role'] == 'user' and not messages[start - 1].get('cotaCompaction'):
+        start -= 1
+    return start
+
+
 def apply_context(messages, event, *, active_run, trigger_event=None, deferred_input_ids=()):
     """Return a new projection only when this fact affects model context."""
     p, kind = event.payload, event.type
@@ -82,6 +90,13 @@ def apply_context(messages, event, *, active_run, trigger_event=None, deferred_i
             if trigger_event.payload.get('attachments'):
                 trigger['cotaAttachments'] = trigger_event.payload['attachments']
         immediate = [m for m in immediate if m['cotaEventId'] != p['input_event_id']]
+        if 'group_history_omitted' in p:
+            omitted = p['group_history_omitted']
+            start = group_backlog_start(immediate)
+            if (p.get('mode') != 'group' or type(omitted) is not int
+                    or not 0 < omitted <= len(immediate) - start):
+                raise ValueError('Invalid group history omission')
+            del immediate[start:start + omitted]
         return immediate + [trigger] + deferred
     if kind == 'user_utter':
         message = {'role': 'user', 'content': user_content(event)}

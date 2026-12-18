@@ -7,6 +7,7 @@ from typing import Dict
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from cota.dst import DST
+from cota.events.utils.history import EventDigest
 
 from .admission import InputAdmissionMixin
 from .errors import StoreConflict
@@ -56,6 +57,7 @@ class Store(InputAdmissionMixin, ExecutionMixin):
         self._input_locks = WeakValueDictionary()
         # Lifetime follows the detached execution, not every historical session.
         self._execution_commits = WeakKeyDictionary()
+        self._event_digests = {}
         self._execution_directory = None
 
     def enable_debug_log(self, path):
@@ -149,11 +151,21 @@ class Store(InputAdmissionMixin, ExecutionMixin):
                     'events_hash': data['events_hash'], 'updated_at': time.time()}
         return metadata, data['snapshot'], offset
 
-    @staticmethod
-    def _mark_saved(dst, data, revision):
+    def _remember_digest(self, session_id, prefix):
+        # Only hash state, never DST, user text or an unbounded set of sessions.
+        cache = self._event_digests
+        cache.pop(session_id, None)
+        if len(cache) >= 1024:
+            cache.pop(next(iter(cache)))
+        cache[session_id] = prefix
+
+    def _mark_saved(self, dst, data, revision):
         snapshot = data['snapshot']
         dst.mark_persisted(revision=revision, sequence=data['last_sequence'],
                            snapshot_sequence=snapshot['last_sequence'] if snapshot is not None else None)
+
+        if len(dst.events) == data['last_sequence']:
+            self._remember_digest(dst.session_id, dst.copy_event_digest())
 
     async def save(self, dst, delivery_target=None):
         raise NotImplementedError
@@ -164,6 +176,8 @@ class Store(InputAdmissionMixin, ExecutionMixin):
         fact = Event.from_dict(event.as_dict())
         fact.sequence = None
         async with self.session_lock(session_id):
+            if fact.type == 'user_utter' and fact.metadata.get('mode') == 'group':
+                return await self._append_group_input(session_id, fact)
             canonical = await self.load(session_id, agent=agent)
             if canonical is None:
                 canonical = DST(session_id, agent)
@@ -171,12 +185,57 @@ class Store(InputAdmissionMixin, ExecutionMixin):
             await self.save(canonical)
             return fact.as_dict()
 
+    async def _group_prefix(self, session_id, old):
+        if not old:
+            return EventDigest()
+        count = old['last_sequence']
+        cached = self._event_digests.get(session_id)
+        if cached and cached.sequence == count and cached.hexdigest() == old['events_hash']:
+            return cached.copy()
+
+        # A finished SHA-256 cannot be resumed from its hex string. On cold
+        # start or eviction, verify the existing rows once in bounded pages.
+        prefix = EventDigest()
+        while prefix.sequence < count:
+            rows = await self.events(session_id, after_sequence=prefix.sequence,
+                                     limit=min(256, count - prefix.sequence))
+            if not rows:
+                raise ValueError('Incomplete persisted event stream')
+            for row in rows:
+                prefix.append(row)
+        if prefix.hexdigest() != old['events_hash']:
+            raise ValueError('Persisted event stream does not match session metadata')
+        return prefix
+
+    async def _append_group_input(self, session_id, fact):
+        """A group utterance never changes the session owner or execution metadata."""
+        from cota.events.utils.context import user_content
+        user_content(fact)  # Validate the same speaker projection used on replay.
+        old = await self.session_metadata(session_id)
+        prefix = await self._group_prefix(session_id, old)
+        fact.sequence = prefix.sequence + 1
+        row = fact.as_dict()
+        prefix.append(row)
+        metadata = {'session_id': session_id, 'user_id': (old or {}).get('user_id'),
+                    'revision': (old or {}).get('revision', 0) + 1, 'last_sequence': prefix.sequence,
+                    'events_hash': prefix.hexdigest(), 'updated_at': time.time()}
+        await self._commit_group_input(metadata, row)
+        self._remember_digest(session_id, prefix)
+        self._emit_saved({'session_id': session_id, 'events': [row]}, 0)
+        return row
+
+    async def _commit_group_input(self, metadata, row):
+        raise NotImplementedError
+
     async def _read(self, session_id):
         """Read session metadata, snapshot, events and run metadata consistently."""
         raise NotImplementedError
 
     async def load(self, session_id, agent=None):
         record = await self._read(session_id)
+        if record and len(record[2]) > 256:
+            # Long replays must not block intake for other conversations.
+            return await asyncio.to_thread(self._restore, session_id, record, agent)
         return self._restore(session_id, record, agent)
 
     @staticmethod
@@ -306,6 +365,13 @@ class Store(InputAdmissionMixin, ExecutionMixin):
 
     async def first_user_utter(self, session_id):
         rows = await self._query_events(session_id, kinds=('user_utter',), limit=1)
+        return rows[0] if rows else None
+
+    async def latest_utterance_before(self, session_id, kind, before):
+        if kind not in ('user_utter', 'bot_utter'):
+            raise ValueError('Expected a user or Bot utterance')
+        rows = await self._query_events(session_id, kinds=(kind,), before_sequence=before,
+                                        descending=True, limit=1)
         return rows[0] if rows else None
 
     async def latest_bot_utter(self, session_id, run_id):

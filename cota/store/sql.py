@@ -208,8 +208,37 @@ class SQLStore(SQLDeliveryStore, Store):
         except (ValueError, TypeError):
             return {}  # Invalid cache: load falls back to the event stream.
 
+    def _write_events(self, conn, metadata, facts):
+        sessions, events = self.SQLSession.__table__, self.SQLEvent.__table__
+        sid, previous = metadata['session_id'], metadata['revision'] - 1
+        if previous:
+            result = conn.execute(sessions.update().where(sessions.c.session_id == sid,
+                                  sessions.c.revision == previous).values(**metadata))
+            if result.rowcount != 1:
+                raise StoreConflict(f'Concurrent session revision: {sid}')
+        else:
+            try:
+                conn.execute(sessions.insert().values(**metadata))
+            except sa.exc.IntegrityError as exc:
+                raise StoreConflict(f'Concurrent session revision: {sid}') from exc
+        rows = [{**e, 'session_id': sid, 'payload': json.dumps(e['payload'], ensure_ascii=False, allow_nan=False)}
+                for e in facts]
+        if rows:
+            conn.execute(events.insert(), rows)
+
+    async def _commit_group_input(self, metadata, row):
+        def write():
+            with self.engine.begin() as conn:
+                self._write_events(conn, metadata, [row])
+        try:
+            await self._io(write)
+        except sa.exc.IntegrityError as error:
+            if await self.event_by_id(metadata['session_id'], row['event_id']) is not None:
+                raise ValueError(f"duplicate event_id: {row['event_id']}") from error
+            raise
+
     def _save(self, data, delivery_target=None):
-        sessions, snapshots, events = self.SQLSession.__table__, self.SQLSnapshot.__table__, self.SQLEvent.__table__
+        sessions, snapshots = self.SQLSession.__table__, self.SQLSnapshot.__table__
         sid = data['session_id']
         with self.engine.begin() as conn:
             old = conn.execute(sa.select(sessions).where(sessions.c.session_id == sid)).mappings().first()
@@ -217,20 +246,7 @@ class SQLStore(SQLDeliveryStore, Store):
             metadata, snapshot, count = self._prepare_commit(data, old, old_runs)
             if metadata is None:
                 return old['revision']
-            if old:
-                result = conn.execute(sessions.update().where(sessions.c.session_id == sid,
-                                      sessions.c.revision == data['revision']).values(**metadata))
-                if result.rowcount != 1:
-                    raise StoreConflict(f'Concurrent session revision: {sid}')
-            else:
-                try:
-                    conn.execute(sessions.insert().values(**metadata))
-                except sa.exc.IntegrityError as exc:
-                    raise StoreConflict(f'Concurrent session revision: {sid}') from exc
-            rows = [{**e, 'session_id': sid, 'payload': json.dumps(e['payload'], ensure_ascii=False, allow_nan=False)}
-                    for e in data['events'][count:]]
-            if rows:
-                conn.execute(events.insert(), rows)
+            self._write_events(conn, metadata, data['events'][count:])
             pending = delivery_rows(sid, data['events'][count:], delivery_target, data['send_chat_ids'])
             if pending:
                 conn.execute(self.SQLDelivery.__table__.insert(), pending)

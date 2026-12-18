@@ -186,6 +186,7 @@ class GroupConversation:
         return not last_reply or time.time() - last_reply.timestamp >= self.cooldown_seconds
 
     async def _consider(self, sid, slot):
+        from cota.participation import ParticipationContext
         candidate = None
         try:
             while not self._closed and slot.candidate:
@@ -204,7 +205,7 @@ class GroupConversation:
                 async with self._judgements:
                     if slot.candidate is not candidate:
                         continue
-                    tracker = await self.store.load(sid, agent=self.agent)
+                    tracker = await ParticipationContext.read(self.store, sid)
                     if slot.candidate is not candidate:
                         continue
                     if not self._eligible(tracker, candidate):
@@ -212,7 +213,7 @@ class GroupConversation:
                         slot.candidate = None
                         continue
                     candidate.considered = True
-                    sequence = tracker.events[-1].sequence
+                    sequence = tracker.sequence
                     now = time.monotonic()
                     self._evaluated = {key: ts for key, ts in self._evaluated.items()
                                        if now - ts < self.judgement_interval}
@@ -230,10 +231,13 @@ class GroupConversation:
                         slot.judging = None
                 if slot.candidate is not candidate:
                     continue
-                current = await self.store.load(sid, agent=self.agent)
-                if slot.candidate is not candidate:
-                    continue
-                if selected and self._eligible(current, candidate) and current.events[-1].sequence == sequence:
+                # An unchanged event cursor preserves both the last speaker
+                # and cooldown evidence. A NO needs no follow-up Store read.
+                if selected:
+                    selected = (await self.store.session_metadata(sid))['last_sequence'] == sequence
+                    if slot.candidate is not candidate:
+                        continue
+                if selected and self._eligible(tracker, candidate):
                     async def execute(message, selected_candidate=candidate, expected=sequence):
                         current = await self.store.load(sid, agent=self.agent)
                         if (slot.candidate is not selected_candidate or not self._eligible(current, selected_candidate)
@@ -241,7 +245,7 @@ class GroupConversation:
                             return 'recorded'
                         selected_candidate.started = True
                         return await self._execute(message, 'proactive', selected_candidate.on_reply,
-                                                   expected_sequence=expected)
+                                                   expected_sequence=expected, canonical=current)
                     try:
                         slot.execution_candidate = candidate
                         slot.execution = await self.application.runner.submit(

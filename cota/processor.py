@@ -140,10 +140,13 @@ class Processor:
             canonical = await self._get_input_tracker(inbound.session_key)
             return await self._run_recorded(canonical, inbound, isolated=isolated)
 
-    async def handle_group_message(self, inbound, *, reason, expected_sequence=None):
+    async def handle_group_message(self, inbound, *, reason, expected_sequence=None, canonical=None):
         """Skip optional participation if a newer conversation fact arrived."""
         async with self._turn_lock:
-            canonical = await self.get_tracker(inbound.session_key)
+            if canonical is None:
+                canonical = await self.get_tracker(inbound.session_key)
+            elif canonical.session_id != inbound.session_key:
+                raise ValueError('Group execution requires the triggering conversation')
             if expected_sequence is not None and len(canonical.events) != expected_sequence:
                 return 'recorded'
             try:
@@ -165,14 +168,21 @@ class Processor:
         async def checkpoint(tracker):
             # Only the first commit checks the proactive trigger. Later inputs
             # remain in the journal without changing this turn's context.
-            nonlocal expected_sequence
+            nonlocal expected_sequence, canonical
+            base, canonical = canonical, None
             await self.store.save_execution(tracker, delivery_target=self._delivery_target,
-                                            expected_sequence=expected_sequence)
+                                            expected_sequence=expected_sequence, base=base if group else None)
             expected_sequence = None
 
         runtime = await self._create_runtime(inbound.session_key, sanitize_errors=True, checkpoint=checkpoint)
         runtime.group_trigger = {'input_event_id': trigger_id, 'context_through': cutoff,
                                  'context_input_id': context_id, **(group or {})}
+        if group:
+            # A quiet Bot may be mentioned only after many windows of chatter.
+            # Persist the actual cut so replay never depends on today's limits.
+            omitted = self.dst.group_history_omitted(trigger_id, max_messages=64, max_chars=16000)
+            if omitted:
+                runtime.group_trigger['group_history_omitted'] = omitted
         self._bind_inbound_reply(runtime, inbound)
         await self._run_runtime(runtime, trigger_id=trigger_id)
         return self.dst.execution.get('status', 'recorded')

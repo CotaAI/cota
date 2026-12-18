@@ -13,7 +13,7 @@ from typing import Text, List, Dict, Any, Optional, TYPE_CHECKING
 
 from cota.config import PROMPT_VARIABLES
 from cota.events import Event, EventType
-from cota.events.utils.context import apply_context, user_content
+from cota.events.utils.context import apply_context, group_backlog_start, user_content
 from cota.events.utils.history import EventHistory, EventJournal, digest, persisted_events
 from cota.events.utils.immutable import freeze_json
 from cota.events.utils.references import CALL_TYPES
@@ -192,6 +192,17 @@ class DST:
     def deferred_input_ids(self):
         return {m['cotaEventId'] for m in self._context_messages if m.get('cotaDeferred')}
 
+    def group_history_omitted(self, trigger_id, *, max_messages, max_chars):
+        """Measure the detached group's backlog, excluding the always-visible trigger."""
+        history = [m for m in self._context_messages if m['cotaEventId'] != trigger_id]
+        start = group_backlog_start(history)
+        for index in range(len(history) - 1, start - 1, -1):
+            max_chars -= len(history[index]['content'])
+            if max_messages == 0 or max_chars < 0:
+                return index - start + 1
+            max_messages -= 1
+        return 0
+
     def append_event(self, event: Event) -> None:
         """Complete live-event metadata, then use exactly the replay reducer."""
         if event.type != EventType.USER_UTTER and event.run_id is None:
@@ -282,6 +293,10 @@ class DST:
     def event_hash(self, sequence=None):
         """Digest of an already validated immutable prefix; no history scan."""
         return self._events.digest(sequence)
+
+    def copy_event_digest(self):
+        """Detached incremental hash state for subsequent Store appends."""
+        return self._events.copy_digest()
 
     def _seal_state(self):
         self._state_seal = digest(self._state_values(context=False))

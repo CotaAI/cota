@@ -1,10 +1,12 @@
 """Tool-free group participation decisions, separate from Bot execution."""
 import asyncio
+from dataclasses import dataclass
 import json
 import logging
 
 from cota.executor.tools.extensions import public_capabilities
 from cota.dst import DST
+from cota.events import Event
 from cota.llm.observation import model_purpose, model_trace, observe_model_call
 from cota.runtime.pi_bridge import PiBridge
 from cota.runtime.pi_trace import PiTraceRecorder
@@ -46,12 +48,43 @@ def _capabilities(skills, tools):
     return render()
 
 
+_RECENT_LIMIT = 24
+
+
+@dataclass(frozen=True)
+class ParticipationContext:
+    """Public utterances at a fixed event cursor, without restoring execution state."""
+
+    session_id: str
+    sequence: int
+    utterances: tuple[Event, ...]
+    latest_user_event: Event | None
+    latest_bot_event: Event | None
+
+    @classmethod
+    async def read(cls, store, session_id):
+        sequence = (await store.session_metadata(session_id))['last_sequence']
+        rows = await store.utterances(session_id, before=sequence + 1, latest=True, limit=_RECENT_LIMIT)
+        recent = tuple(Event.from_dict(row) for row in reversed(rows))
+
+        async def latest(kind):
+            event = next((e for e in reversed(recent) if e.type == kind), None)
+            if event is None and len(recent) == _RECENT_LIMIT:
+                # A burst can push the last Bot reply outside the window while
+                # its cooldown still applies. Keep the latest user similarly.
+                row = await store.latest_utterance_before(session_id, kind, recent[0].sequence)
+                return Event.from_dict(row) if row else None
+            return event
+
+        return cls(session_id, sequence, recent, await latest('user_utter'), await latest('bot_utter'))
+
+
 def _transcript(tracker):
     """Bound complete JSON values, keeping speaker attribution and latest input."""
-    recent = list(tracker.utterances[-24:])
+    recent = list(tracker.utterances[-_RECENT_LIMIT:])
     latest_user = tracker.latest_user_event
     if latest_user is not None and latest_user not in recent:
-        recent = [latest_user] + recent[-23:]
+        recent = [latest_user] + recent[1 - _RECENT_LIMIT:]
 
     def clipped(value, limit):
         if isinstance(value, str) and len(value) > limit:
@@ -114,7 +147,7 @@ class ParticipationJudge:
                     getattr(self.agent, 'skill_paths', []))
             return self._skills
 
-    async def decide(self, tracker: DST) -> bool:
+    async def decide(self, tracker: ParticipationContext | DST) -> bool:
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 return await self._decide(tracker)

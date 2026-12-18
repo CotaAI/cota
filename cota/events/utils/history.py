@@ -46,14 +46,42 @@ def persisted_events(events):
         yield event
 
 
+class EventDigest:
+    """Resumable SHA-256 of the canonical event array, without retaining its rows."""
+
+    def __init__(self):
+        self._hasher = hashlib.sha256(b'[')
+        self.sequence = 0
+
+    def copy(self):
+        other = EventDigest()
+        other._hasher = self._hasher.copy()
+        other.sequence = self.sequence
+        return other
+
+    def append(self, row):
+        if row['sequence'] != self.sequence + 1:
+            raise ValueError('Invalid event sequence in persisted history')
+        encoded = _encode(row)
+        if self.sequence:
+            self._hasher.update(b',')
+        self._hasher.update(encoded)
+        self.sequence += 1
+
+    def hexdigest(self):
+        prefix = self._hasher.copy()
+        prefix.update(b']')
+        return prefix.hexdigest()
+
+
 class EventJournal(Sequence):
     """Private frozen facts, reference indexes and canonical JSON-array hashes."""
 
     def __init__(self):
         self._facts = []
         self.refs = EventIndex()
-        self._hasher = hashlib.sha256(b'[')
-        self._hashes = [digest([])]
+        self._hasher = EventDigest()
+        self._hashes = [self._hasher.hexdigest()]
 
     def __len__(self):
         return len(self._facts)
@@ -88,16 +116,16 @@ class EventJournal(Sequence):
     def append(self, source, *, prepared=None):
         """Assign the caller's sequence only after projection and encoding succeed."""
         fact = self.prepare(source) if prepared is None else prepared
-        encoded = _encode({key: getattr(fact, key) for key in ENVELOPE})
-        source.sequence = fact.sequence
-        if self._facts:
-            self._hasher.update(b',')
-        self._hasher.update(encoded)
         prefix = self._hasher.copy()
-        prefix.update(b']')
+        prefix.append({key: getattr(fact, key) for key in ENVELOPE})
+        source.sequence = fact.sequence
+        self._hasher = prefix
         self._hashes.append(prefix.hexdigest())
         self._facts.append(fact)
         self.refs.add(fact)
+
+    def copy_digest(self):
+        return self._hasher.copy()
 
     def digest(self, sequence=None):
         sequence = len(self) if sequence is None else sequence

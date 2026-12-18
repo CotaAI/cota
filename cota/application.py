@@ -279,10 +279,11 @@ class Application:
         processor = self._processor(inbound, on_input, on_reply, scope=scope)
         return await processor.handle_recorded_message(inbound)
 
-    async def _execute_group(self, inbound, reason, on_reply, *, expected_sequence=None):
+    async def _execute_group(self, inbound, reason, on_reply, *, expected_sequence=None, canonical=None):
         inbound, scope = await routing.reply_origin(self.store, inbound)
         processor = self._processor(inbound, on_reply=on_reply, scope=scope)
-        return await processor.handle_group_message(inbound, reason=reason, expected_sequence=expected_sequence)
+        return await processor.handle_group_message(inbound, reason=reason, expected_sequence=expected_sequence,
+                                                    canonical=canonical)
 
     async def delivery_status(self, session_id, event_id):
         """Trusted transport receipt; delivered means provider accepted, not read."""

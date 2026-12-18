@@ -50,13 +50,15 @@ class ExecutionMixin:
                                    run_id=run_id))
             await self.save(dst)
 
-    async def save_execution(self, dst, delivery_target=None, *, expected_sequence=None):
+    async def save_execution(self, dst, delivery_target=None, *, expected_sequence=None, base=None):
         """Merge a detached execution's facts into the latest session journal.
 
         Later conversation inputs may be absent from ``dst`` by design. Event
         identities, rather than its local sequences or revision, identify facts
         already committed. The runtime view remains unchanged; returned records
         contain canonical sequences for delivery and other external references.
+        A caller may hand over its freshly loaded base on the first checkpoint.
+        An identical persisted prefix is then excluded from the returned records.
         """
         target = validate_target(delivery_target)
         # The branch can advance while SQL/lock I/O yields. ACK exactly this
@@ -66,16 +68,26 @@ class ExecutionMixin:
         async with self.session_lock(dst.session_id):
             cached = self._execution_commits.get(dst)
             current = await self.session_metadata(dst.session_id)
+            count = cached['count'] if cached else 0
             if cached and cached['revision'] == (current or {}).get('revision', 0):
-                canonical, by_id = cached['canonical'], cached['by_id']
+                canonical = cached['canonical']
+            elif (not cached and base is not None and current and base is not dst
+                  and base.session_id == dst.session_id and base.revision == current['revision']
+                  and len(base.events) == current['last_sequence'] and base.event_hash() == current['events_hash']):
+                canonical = base
             else:
                 canonical = await self.load(dst.session_id, agent=dst.agent)
                 if canonical is None:
                     canonical = DST(dst.session_id, dst.agent)
-                by_id = {event.event_id: event.as_dict() for event in canonical.events}
             if expected_sequence is not None and len(canonical.events) != expected_sequence:
                 raise ExecutionSuperseded('Conversation changed before optional execution started')
-            count = cached['count'] if cached else 0
+            if not cached and base is not None:
+                # A concurrent input may extend the canonical journal. A queued
+                # mention may exclude later inputs. Skip only a shared prefix.
+                size = len(base.events)
+                if (size <= min(branch_count, len(canonical.events))
+                        and dst.event_hash(size) == canonical.event_hash(size)):
+                    count = size
             if cached and (branch_count < count or dst.event_hash(count) != cached['hash']):
                 raise StoreConflict('Cannot edit persisted execution events')
             committed = dict(cached['committed']) if cached else {}
@@ -83,15 +95,15 @@ class ExecutionMixin:
             try:
                 for item in branch_events[count:]:
                     event = item.as_dict()
-                    previous = by_id.get(event['event_id'])
+                    previous = canonical.get_event(event['event_id'])
                     if previous is not None:
+                        previous = previous.as_dict()
                         if digest({**previous, 'sequence': None}) != digest({**event, 'sequence': None}):
                             raise StoreConflict(f"Cannot edit persisted event: {event['event_id']}")
                     else:
                         fact = Event.from_dict({**event, 'sequence': None})
                         canonical.apply_event(fact)
                         previous = fact.as_dict()
-                        by_id[fact.event_id] = previous
                         changed = True
                     committed[event['event_id']] = previous
                 # A detached view may legitimately lack a later run's metadata,
@@ -110,7 +122,7 @@ class ExecutionMixin:
                 self._execution_commits.pop(dst, None)
                 raise
             self._execution_commits[dst] = {
-                'revision': canonical.revision, 'canonical': canonical, 'by_id': by_id,
+                'revision': canonical.revision, 'canonical': canonical,
                 'count': branch_count, 'hash': branch_hash,
                 'runs': branch_metadata, 'committed': committed}
             return deepcopy(committed)
