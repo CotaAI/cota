@@ -363,3 +363,31 @@ async def test_stop_does_not_interrupt_handler_already_closing_socket(disconnect
             await asyncio.gather(stopping, return_exceptions=True)
         handler.cancel()
         await asyncio.gather(handler, return_exceptions=True)
+
+
+async def test_sender_failure_releases_reader_and_connection_slot_without_peer_eof():
+    transport = await transport_for()
+    socket = Socket()
+    socket.send = AsyncMock(side_effect=ConnectionError('peer gone'))
+    socket.close = AsyncMock()  # A failed writer does not guarantee recv() wakes up.
+    task = asyncio.create_task(transport.handle(socket))
+    try:
+        await eventually(lambda: socket.close.await_count)
+        await asyncio.wait({task}, timeout=.2)
+        assert task.done()
+        assert not transport._users and not transport._connections and not transport._handlers
+        socket.close.assert_awaited_once()
+    finally:
+        await transport.stop()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_shutdown_closes_each_owned_socket_once():
+    transport = await transport_for()
+    socket = Socket()
+    socket.close = AsyncMock(wraps=socket.close)
+    handler = asyncio.create_task(transport.handle(socket))
+    await eventually(lambda: bool(socket.frames))
+    await transport.stop()
+    assert handler.done()
+    socket.close.assert_awaited_once()

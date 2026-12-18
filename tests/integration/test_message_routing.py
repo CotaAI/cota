@@ -1,4 +1,5 @@
 """Delivery consumes the persisted destination of each committed send_message reply."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -183,7 +184,6 @@ async def test_scheduled_delivery_uses_only_its_recorded_thread():
 
 @pytest.mark.parametrize('transport', ['outbox', 'bus'])
 async def test_declared_attachments_reach_plugin_without_legacy_flag(transport):
-    from collections import deque
     from cota.channels.delivery import DeliveryDispatcher
     from cota.channels.events import OutboundMessage
     from cota.channels.manager import ChannelManager
@@ -206,7 +206,16 @@ async def test_declared_attachments_reach_plugin_without_legacy_flag(transport):
         manager = ChannelManager({}, MessageBus(), store)
         message = OutboundMessage('feishu', 'room', 'photo', attachments=[file],
                                   event_id=reply.event_id, session_id='conversation', metadata=reply.metadata)
-        await manager._send_route(('feishu', 'room'), channel, deque([message]))
+        sent = asyncio.Event()
+        channel.send.side_effect = lambda _: sent.set()
+        channel.start, channel.stop = AsyncMock(), AsyncMock()
+        manager.channels['feishu'] = channel
+        await manager.start_all()
+        try:
+            await manager.bus.publish_outbound(message)
+            await asyncio.wait_for(sent.wait(), 1)
+        finally:
+            await manager.stop_all()
     channel.send.assert_awaited_once()
     assert channel.send.await_args.args[0].attachments == [file]
 

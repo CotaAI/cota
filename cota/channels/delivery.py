@@ -95,7 +95,9 @@ class DeliveryDispatcher:
             try:
                 targets = {name: channel.delivery_scope for name, channel in self.channels.items()
                            if getattr(channel, 'durable_delivery', False)}
-                if len(self._sends) < self.concurrency:
+                # The application can bind a delivery target after startup.
+                # Recheck the live mapping, but never poll Store for no targets.
+                if targets and len(self._sends) < self.concurrency:
                     rows = await self.store.due_deliveries(targets, now=time.time(), limit=min(1000, self.concurrency * 2))
                     for row in rows:
                         key = (row['session_id'], row['event_id'])

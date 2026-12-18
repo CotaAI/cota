@@ -18,11 +18,19 @@ Web transport 目前只实现 `websocket`；`auto` 也选择 WebSocket。不支�
 
 ## 生命周期与调度
 
-Application 持有 Agent、ChannelRunner 和 ChannelManager。Runner 对输入排队并调度执行，Manager 通过每个应用独立的 ChannelRegistry 创建已启用的适配器、绑定可信上下文并管理生命周期和出站路由。适配器构造与配置验证不连接平台；start 就绪后返回，后台监听由管理器监督。一个慢会话不应阻塞其他会话，同一会话仍需保持执行与回复顺序。
+Application 通过 ChannelRunner 排队和调度输入。ChannelManager 通过应用自己的 ChannelRegistry 创建并绑定适配器。所有适配器的 `start()` 都就绪后，Manager 才启动消息总线的出站路由和需要的持久化投递任务。启动失败时，Manager 回滚本次启动，后续关闭操作复用同一次清理。
 
 平台适配器完成认证和授权后，调用 `Channel.receive()` 将输入交给 Application；成功 ACK 表示输入已经持久化，不需要等待模型执行结束。忙时返回可重试结果，平台以相同 message_id 和内容重试。群聊的 @Bot、成员身份和回复目标必须来自可信平台事件。插件的 HTTP 回调挂在 `/channels/{实例名}`，使用统一 listener，无需启用内置 Web。
 
-出站可以由持久化 DeliveryDispatcher 从 Store 读取，避免平台发送失败导致重复模型或工具执行。适配器声明稳定的平台应用身份，并以已提交回复的 event_id 请求平台去重；投递是至少一次，远端是否去重取决于平台。停止服务时先停止产生新回复，再处理投递关闭；未发出的持久化记录可在下次启动恢复。跨进程恢复需要 SQL Store；同一 Bot 数据库由一个 Application 执行进程负责。
+## 回复如何送达
+
+| 发送路径 | 顺序与恢复方式 |
+| --- | --- |
+| 即时消息 | `OutboundRouter` 消费 MessageBus，按 `(channel, chat_id)` 排队。同一目标顺序发送，不同目标可并发。队列满或发送失败会记日志，不自动补发。 |
+| Web 聊天 | `WebService` 收到提交回调后广播公开消息。每条连接维护自己的订阅和游标，断线后通过[会话历史](../deployment/api.md#多会话订阅与容量)补齐。 |
+| 飞书及启用持久化投递的插件 | `DeliveryDispatcher` 从 Store 读取待发记录，按原账号和目标重试。平台可使用 `event_id` 去重。 |
+
+只启用 Web 或命令行时，Cota 不轮询待发记录。启用持久化投递时，关闭服务会先给待发回复留出发送时间，再关闭适配器。跨进程恢复需要 SQL Store，同一 Bot 数据库由一个 Application 执行进程负责。补发只读取已提交的回复，不重新调用模型或工具。
 
 ## 配置位置
 

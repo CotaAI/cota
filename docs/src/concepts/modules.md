@@ -37,7 +37,10 @@
 | MCP / 工具进程 | `cota/executor/mcp/`、`tool_process.py`、`tool_servers/` | 真实工具能力和独立依赖进程；负责连接与进程生命周期 |
 | UserMemory | `cota/executor/user_memory.py` | 按 user_id 的跨会话偏好；不同于 Store 的会话事件 |
 | LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；只读知识源、query_knowledge 委派和 Policy 检索 |
-| Channel / DeliveryDispatcher | `cota/channels/`、`cota/store/delivery.py` | web、feishu、cmdline 的接入与输出，以及回复投递记录与重试 |
+| ChannelRegistry / ChannelManager | `cota/channels/registry.py`、`manager.py` | 加载内置渠道和插件，绑定应用上下文，管理启动、回滚与关闭 |
+| OutboundRouter | `cota/channels/outbound.py` | 按渠道实例和目标会话分发 MessageBus 中的即时消息，限制排队数量和发送时间 |
+| DeliveryDispatcher | `cota/channels/delivery.py`、`cota/store/delivery.py` | 对启用持久化投递的渠道，按目标顺序发送已提交的回复，记录结果并重试 |
+| WebService / WebSocketTransport | `cota/channels/web/service.py`、`transport.py`、`connection.py`、`broadcast.py` | 接入应用授权和消息提交，管理连接与订阅，回放历史并按连接游标广播 |
 | Server | `cota/server/app.py`、`http.py`、`lifecycle.py` | `create_app` 组装单个 Sanic 服务，统一处理请求限制、跨域、错误响应、健康检查和启停 |
 | Web 与管理接口 | `cota/server/web.py`、`sessions.py` | Web 开启时挂载聊天、附件和 WebSocket 接口。管理读接口需显式授权，诊断数据还需单独授权 |
 | 可选聊天应用 | `cota/webapp/` | 访客、会话列表、群成员与页面；独立应用数据库，不复制对话正文 |

@@ -1,42 +1,24 @@
-"""ChannelManager - 统一管理所有 Channel
-
-负责：
-- 根据配置初始化启用的 Channel
-- 启动/停止所有 Channel
-- 路由出站消息到对应的 Channel
-"""
+"""Channel adapter registration, readiness and shutdown."""
 
 import asyncio
 import inspect
-from collections import deque
 from typing import Any, Dict, Optional, List
 
 from loguru import logger
 
 from .base import BaseChannel
-from .delivery import DeliveryDispatcher, check_attachment_support
+from .delivery import DeliveryDispatcher
+from .outbound import OutboundRouter
 from .queue import MessageBus
 from .context import ChannelContext
 from .registry import ChannelRegistry, validate_channels
 
 
 class ChannelManager:
-    """统一管理所有 Channel
-
-    职责：
-    - 初始化已启用的 Channel（Web、飞书、命令行）
-    - 启动/停止 Channel
-    - 路由出站消息
-    """
+    """Own one set of adapters and their outbound workers per application."""
 
     def __init__(self, config: Dict[str, Any], bus: MessageBus, store=None, *,
                  registry=None, receive=None, dialogue_mode='direct'):
-        """初始化 Channel 管理器
-
-        Args:
-            config: 包含所有 Channel 配置的字典
-            bus: 消息总线实例
-        """
         self.config = config
         self.bus = bus
         self.store = store
@@ -48,9 +30,8 @@ class ChannelManager:
         self._receive = receive
         self.dialogue_mode = dialogue_mode
         self._http_mounted = False
-        self._routes = {}
-        self._route_tasks = {}
-        self._outbound_pending = 0
+        self._lifecycle = asyncio.Lock()
+        self._shutdown: asyncio.Task | None = None
         limits = config.get("channel_limits", {})
         self._max_outbound = int(limits.get("max_outbound", 512))
         self._max_route_pending = int(limits.get("max_route_pending", 64))
@@ -111,45 +92,60 @@ class ChannelManager:
                 logger.error(f"Channel {name} failed: {error}")
 
     async def start_all(self) -> None:
-        """Await adapter readiness; supervise long-running platform listeners.
+        """Publish to adapters only after every start() has returned."""
+        async with self._lifecycle:
+            if self._shutdown is not None:
+                await asyncio.shield(self._shutdown)
+                self._shutdown = None
+            if self._dispatch_task is not None:
+                return
+            self.startup_failures.clear()
+            try:
+                await self._start_adapters()
+                router = OutboundRouter(self.bus, self.channels, self.store,
+                    max_outbound=self._max_outbound, max_route_pending=self._max_route_pending,
+                    send_timeout=self._send_timeout)
+                self._dispatch_task = asyncio.create_task(router.run())
+                if self.delivery:
+                    self.delivery.channels = self.channels
+                    await self.delivery.start()
+            except BaseException:
+                await self._ensure_shutdown()
+                raise
 
-        Every start() returns once ready; long-running listeners use create_task().
-        """
-        if self._dispatch_task is not None:
+    async def _start_adapters(self):
+        for name, channel in self.channels.items():
+            task = asyncio.create_task(channel.start())
+            self._start_tasks[name] = task
+            task.add_done_callback(lambda done, name=name: self._observe_start(name, done))
+        if not self._start_tasks:
             return
-        self._dispatch_task = asyncio.create_task(self._dispatch_outbound())
-        try:
-            for name, channel in self.channels.items():
-                task = asyncio.create_task(channel.start())
-                self._start_tasks[name] = task
-                task.add_done_callback(lambda done, name=name: self._observe_start(name, done))
-            ready = list(self._start_tasks.values())
-            if ready:
-                timeout = max([self._lifecycle_timeout] + [getattr(channel, 'startup_timeout', 0)
-                                                          for channel in self.channels.values()])
-                done, pending = await asyncio.wait(ready, timeout=timeout, return_when=asyncio.FIRST_EXCEPTION)
-                for task in done:
-                    task.result()
-                if pending:
-                    raise TimeoutError("Channel startup timed out")
-            # Surface immediate platform startup errors without awaiting listener exit.
-            await asyncio.sleep(0)
-            for task in self._start_tasks.values():
-                if task.done():
-                    task.result()
-            if self.delivery:
-                self.delivery.channels = self.channels
-                await self.delivery.start()
-        except BaseException:
-            await self.stop_all()
-            raise
+        startup_timeout = max(getattr(channel, 'startup_timeout', 0) for channel in self.channels.values())
+        timeout = max(self._lifecycle_timeout, startup_timeout)
+        done, pending = await asyncio.wait(self._start_tasks.values(), timeout=timeout,
+                                           return_when=asyncio.FIRST_EXCEPTION)
+        for task in done:
+            task.result()
+        if pending:
+            raise TimeoutError('Channel startup timed out')
 
     async def stop_all(self) -> None:
+        async with self._lifecycle:
+            await self._ensure_shutdown()
+
+    async def _ensure_shutdown(self):
+        # Rollback, Runner.stop and Application.close can all reach this path.
+        # A cancelled caller must not cancel cleanup or run plugin.stop twice.
+        if self._shutdown is None:
+            self._shutdown = asyncio.create_task(self._stop_all())
+        await asyncio.shield(self._shutdown)
+
+    async def _stop_all(self):
         if self.delivery:
             # Execution has stopped producing replies; drain sends before
             # closing adapters. Unsent rows remain in Store for next startup.
             await self.delivery.stop()
-        tasks = list(self._start_tasks.values()) + list(self._route_tasks.values())
+        tasks = list(self._start_tasks.values())
         if self._dispatch_task:
             tasks.append(self._dispatch_task)
         for task in tasks:
@@ -177,61 +173,11 @@ class ChannelManager:
                 logger.error(f"{len(pending)} channel tasks exceeded shutdown timeout")
         self._start_tasks.clear()
         self._dispatch_task = None
-        self._routes.clear()
 
     @staticmethod
     def _observe_shutdown(task):
         if not task.cancelled() and task.exception() is not None:
             logger.error(f"Channel shutdown task failed: {task.exception()}")
-
-    async def _send_route(self, key, channel, queue):
-        try:
-            while queue:
-                message = queue.popleft()
-                try:
-                    await check_attachment_support(channel, self.store, message)
-                    await asyncio.wait_for(channel.send(message), self._send_timeout)
-                except Exception as error:
-                    logger.error(f"Error sending to {key}: {error}")
-                finally:
-                    self._outbound_pending -= 1
-        finally:
-            self._outbound_pending -= len(queue)
-            self._routes.pop(key, None)
-            self._route_tasks.pop(key, None)
-
-    async def _dispatch_outbound(self) -> None:
-        """Bounded per-target send queues preserve order without cross-target waits.
-
-        On overload delivery is reported and dropped; durable Web messages can
-        still be recovered from history. A stalled target never blocks routing.
-        """
-        while True:
-            msg = await self.bus.consume_outbound()
-            if msg is None:
-                return
-            if msg.metadata.get("_progress"):
-                tool_hint = msg.metadata.get("_tool_hint")
-                settings = self.config.get("channels", {})
-                if tool_hint and not settings.get("send_tool_hints", True):
-                    continue
-                if not tool_hint and not settings.get("send_progress", True):
-                    continue
-            channel = self.channels.get(msg.channel)
-            if channel is None:
-                logger.warning(f"Unknown channel: {msg.channel}")
-                continue
-            key = (msg.channel, msg.chat_id)
-            queue = self._routes.get(key)
-            if self._outbound_pending >= self._max_outbound or (queue is not None and len(queue) >= self._max_route_pending):
-                logger.error(f"Outbound queue full; delivery dropped for {key}")
-                continue
-            if queue is None:
-                queue = deque()
-                self._routes[key] = queue
-                self._route_tasks[key] = asyncio.create_task(self._send_route(key, channel, queue))
-            queue.append(msg)
-            self._outbound_pending += 1
 
     def get_channel(self, name: str) -> Optional[BaseChannel]:
         """根据名称获取 Channel"""

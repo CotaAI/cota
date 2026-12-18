@@ -79,7 +79,7 @@ channels:
 | `validate()` | 同步验证必填字段、类型与协议约束，不做 I/O |
 | `context.dialogue_mode` | 当前 Bot 的 `direct` 或 `group`，不能由未验证请求自行切换 |
 | `http_blueprint()` | 可选同步返回 Sanic Blueprint；名称包含 `self.name`，框架挂到 `/channels/{实例名}` |
-| `start()` / `stop()` | 就绪后返回；共享连接在此创建和关闭，停止可重复调用 |
+| `start()` / `stop()` | 启动就绪后返回。关闭时释放共享连接，需能处理启动只完成了一部分的情况 |
 | `dialogue_modes` | 支持的模式集合，默认 direct/group；只支持单聊可声明 `frozenset({'direct'})` |
 | `create_task(coroutine)` | 注册长连接监听等后台工作；失败由管理器观察，关闭时取消 |
 | `receive(InboundMessage)` | 使用 Application 的持久化接收流程，返回 Submission |
@@ -90,6 +90,8 @@ channels:
 Webhook Blueprint 与内置 Web Channel 独立，无需启用 `channels.web`，也不应自行启动第二个 HTTP server。`cota run` 的 host/port 控制统一 listener。新增平台不需要添加核心 HTTP 路由。SDK 可向 `Application(..., channel_registry=registry)` 或 `create_app(..., channel_registry=registry)` 传入预先 `register(name, factory)` 的 registry。
 
 监听器可能在自己的 `start()` 返回后立即收到消息。此时 `receive()` 会等待整个 Application 就绪；启动失败或服务关闭时拒绝接收，不能返回成功 ACK。`start()` 本身只等待连接就绪，不应等待某条业务输入接收完成，否则会阻塞整体启动。
+
+所有已启用的适配器就绪后，Cota 才开始从 MessageBus 和持久化投递队列发送消息。任何适配器启动失败或超时，Cota 都会关闭本轮的适配器并取消后台任务。启动回滚和后续关闭共享一次清理，即使调用方取消等待，也不会因此再次调用插件的 `stop()`。
 
 ## 声明本轮的发送能力
 

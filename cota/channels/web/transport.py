@@ -5,33 +5,15 @@ its own bounded sender; a disconnected/slow client cannot stall other users.
 """
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass, field
 import json
 import logging
 from weakref import WeakValueDictionary
 
-from .service import message_record
+from cota.conversation import message_record
+from .broadcast import broadcast, replay
+from .connection import Connection
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(eq=False)
-class Connection:
-    socket: object
-    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=128))
-    sender: asyncio.Task | None = None
-    user_id: str | None = None
-    session_id: str | None = None
-    token: str | None = field(default=None, repr=False)
-    pending: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=128))
-    replaying: bool = False
-    handler: asyncio.Task | None = None
-    sessions: set = field(default_factory=set)
-    managed: bool = False
-    cursors: dict = field(default_factory=dict)
-    replay_session: str | None = None
-    stream_queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=32))
-    stream_next: dict | None = None
 
 
 class WebSocketTransport:
@@ -82,16 +64,12 @@ class WebSocketTransport:
         self._running = False
         handlers = tuple(self._handlers)
         for handler in handlers:
-            if handler not in self._closing_handlers:
-                handler.cancel()
-        connections = {c for group in self._connections.values() for c in group}
-        self._connections.clear()
-        for connection in connections:
-            if connection.sender:
-                connection.sender.cancel()
-        await asyncio.gather(*(self._close(c.socket) for c in connections), return_exceptions=True)
-        await asyncio.gather(*(c.sender for c in connections if c.sender), return_exceptions=True)
+            self._cancel_handler(handler)
         await asyncio.gather(*handlers, return_exceptions=True)
+
+    def _cancel_handler(self, handler):
+        if handler not in self._closing_handlers and not handler.cancelling():
+            handler.cancel()
 
     @staticmethod
     async def _close(socket):
@@ -107,45 +85,29 @@ class WebSocketTransport:
                 session_id = frame.get('session_id', connection.session_id)
                 if connection.managed and session_id not in connection.sessions and frame.get('type') != 'error':
                     continue
+                connection.authorizing = session_id
                 await asyncio.wait_for(self._authorize_connection(connection, session_id), 10)
+                if connection.authorizing != session_id:
+                    continue
                 await asyncio.wait_for(connection.socket.send(json.dumps(frame, ensure_ascii=False)), 10)
         except PermissionError:
             with suppress(Exception):
                 await asyncio.wait_for(connection.socket.send(json.dumps({
                     'type': 'error', 'code': 'unauthorized', 'message': 'Conversation access expired or was revoked'})), 2)
-            await self._close(connection.socket)
         except asyncio.CancelledError:
-            # The handler/stop owns socket closure. It may first need to send a
-            # sanitized terminal error after taking over this writer.
             raise
         except Exception:
+            logger.debug('WebSocket sender failed', exc_info=True)
+        # A failed write does not necessarily wake recv(). The handler owns
+        # cleanup and the only socket close, including during shutdown.
+        if connection.handler:
+            self._cancel_handler(connection.handler)
+        else:
             await self._close(connection.socket)
 
     @staticmethod
     async def _next_frame(connection):
-        # Durable messages have priority and their own capacity. Preview traffic
-        # cannot occupy the replay/outbox queue or advance its cursor.
-        if not connection.queue.empty():
-            return connection.queue.get_nowait()
-        if connection.stream_next is not None:
-            frame, connection.stream_next = connection.stream_next, None
-            return frame
-        if not connection.stream_queue.empty():
-            return connection.stream_queue.get_nowait()
-        durable = asyncio.create_task(connection.queue.get())
-        preview = asyncio.create_task(connection.stream_queue.get())
-        try:
-            await asyncio.wait((durable, preview), return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in (durable, preview):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(durable, preview, return_exceptions=True)
-        if not durable.cancelled():
-            if not preview.cancelled():
-                connection.stream_next = preview.result()
-            return durable.result()
-        return preview.result()
+        return await connection.next_frame()
 
     async def send_stream(self, session_id, frame):
         """Best-effort public previews for current subscribers; no replay."""
@@ -163,14 +125,7 @@ class WebSocketTransport:
         for connection in tuple(self._connections.get(session_id, ())):
             if session_id not in connection.sessions or (connection.replaying and connection.replay_session == session_id):
                 continue
-            try:
-                connection.stream_queue.put_nowait(public)
-            except asyncio.QueueFull:
-                # Abandon an incomplete preview rather than blocking generation.
-                # Clients retain the authoritative final message/reconnect path.
-                while not connection.stream_queue.empty():
-                    connection.stream_queue.get_nowait()
-                connection.stream_queue.put_nowait({**public, 'phase': 'error', 'text': ''})
+            connection.preview(public)
 
     async def _authorize_connection(self, connection, session_id=None):
         user_id = await self.service.authenticate(connection.token)
@@ -180,94 +135,51 @@ class WebSocketTransport:
 
     async def publish(self, session_id, frame):
         async with self._lock(session_id):
-            for connection in tuple(self._connections.get(session_id, ())):
-                try:
-                    if connection.replaying and connection.replay_session == session_id:
-                        connection.pending.put_nowait(frame)
-                    else:
-                        await self._enqueue_committed(connection, session_id, frame)
-                except Exception:
-                    # The durable history is the replay source; disconnect this
-                    # subscriber rather than dropping selected messages silently.
-                    self._connections[session_id].discard(connection)
-                    if connection.sender:
-                        connection.sender.cancel()
-                    if connection.handler:
-                        connection.handler.cancel()
+            group = self._connections.get(session_id)
+            if not group:
+                return
 
-    async def _enqueue_committed(self, connection, session_id, frame, *, wait=False):
-        async def enqueue(value):
-            if wait:
-                await asyncio.wait_for(connection.queue.put(value), 10)
-            else:
-                connection.queue.put_nowait(value)
-        if frame.get('type') != 'message' or session_id not in connection.cursors:
-            await enqueue(frame)
-            return
-        cursor, target = connection.cursors[session_id], frame['sequence']
-        if target <= cursor:
-            return
-        # Commits and callback completion may race. A higher live sequence must
-        # first deliver every earlier persisted public message, or a reconnect
-        # after that sequence could permanently skip a delayed callback's reply.
-        while True:
-            # This is an internal projection, not delivery. The sender checks
-            # credentials/membership immediately before writing each frame; an
-            # external auth backend must never stall the producer's checkpoint.
-            page = await asyncio.wait_for(self.service.application.history(
-                session_id, after=cursor, until=target, limit=500), 10)
-            for message in page['messages']:
-                await enqueue(message)
-            cursor = page['cursor']
-            connection.cursors[session_id] = cursor
-            if not page['has_more']:
-                break
+            def disconnect(peer):
+                group.discard(peer)
+                if peer.handler:
+                    self._cancel_handler(peer.handler)
+                elif peer.sender:
+                    peer.sender.cancel()
+
+            await broadcast(self.service, session_id, group, frame, disconnect)
 
     async def subscribe(self, connection, session_id, *, after=0, recent=False):
-        await self.service.authorize(connection.user_id, session_id)
+        await asyncio.wait_for(self.service.authorize(connection.user_id, session_id), 10)
         if session_id in connection.sessions:
             return
         if len(connection.sessions) >= self.max_subscriptions:
             raise asyncio.QueueFull
         if type(after) is not int or not 0 <= after < 2**63:
             raise ValueError('after_sequence must be a nonnegative integer')
-        connection.managed = True
-        connection.replaying, connection.replay_session = True, session_id
         async with self._lock(session_id):
+            connection.managed = True
+            connection.replaying, connection.replay_session = True, session_id
             connection.sessions.add(session_id)
             self._connections.setdefault(session_id, set()).add(connection)
         try:
-            # Register before snapshot; bounded pending frames follow ready.
-            page = (await self.service.message_page(connection.user_id, session_id, limit=50) if recent else
-                    await self.service.history(connection.user_id, session_id, after=after, limit=500))
-            through = page['through']
-            while True:
-                for message in page['messages']:
-                    await asyncio.wait_for(connection.queue.put(message), 10)
-                if recent or not page['has_more']:
-                    break
-                page = await self.service.history(connection.user_id, session_id,
-                                                  after=page['cursor'], limit=500, until=through)
-            connection.cursors[session_id] = through
-            await asyncio.wait_for(connection.queue.put({'type': 'ready', 'session_id': session_id,
-                                                         'cursor': through, **({'has_more': page['has_more']} if recent else {})}), 10)
-            while not connection.pending.empty():
-                await self._enqueue_committed(connection, session_id, connection.pending.get_nowait(), wait=True)
+            await replay(self.service, connection, session_id, after, recent)
         except BaseException:
             await self.unsubscribe(connection, session_id)
             raise
         finally:
             connection.replaying, connection.replay_session = False, None
+            while not connection.pending.empty():
+                connection.pending.get_nowait()
 
     async def unsubscribe(self, connection, session_id):
-        async with self._lock(session_id):
-            connection.sessions.discard(session_id)
-            connection.cursors.pop(session_id, None)
-            group = self._connections.get(session_id)
-            if group is not None:
-                group.discard(connection)
-                if not group:
-                    self._connections.pop(session_id, None)
+        # Removal is synchronous so shutdown never waits on a history query.
+        # Re-subscription takes the publication lock before joining again.
+        connection.forget(session_id)
+        group = self._connections.get(session_id)
+        if group is not None:
+            group.discard(connection)
+            if not group:
+                self._connections.pop(session_id, None)
 
     async def send(self, message):
         if not message.event_id or not message.sequence or not message.session_id:
@@ -313,6 +225,34 @@ class WebSocketTransport:
             code, message = 'internal_error', 'Internal server error'
         return {'type': 'error', 'code': code, 'message': message}
 
+    async def _handle_frame(self, connection, frame):
+        target = frame.get('session_id', connection.session_id)
+        try:
+            await asyncio.wait_for(self._authorize_connection(connection, target), 10)
+            kind = frame.get('type')
+            if kind == 'subscribe':
+                await self.subscribe(connection, target, after=frame.get('after_sequence', 0),
+                                     recent=frame.get('recent') is True)
+                return
+            if kind == 'unsubscribe':
+                await self.unsubscribe(connection, target)
+                return
+            if kind != 'send':
+                raise ValueError('Expected send frame')
+            if any(key in frame for key in ('sender_id', 'user_id', 'sender_name', 'conversation_type')):
+                raise ValueError('Identity is bound by resume')
+            if target not in connection.sessions:
+                raise ValueError('Subscribe to the conversation before sending')
+            receipt = await self.service.submit(
+                connection.user_id, target, frame.get('message_id'), frame.get('text', ''),
+                mentioned=frame.get('mentioned', False), reply_to=frame.get('reply_to'),
+                attachments=frame.get('attachments'), **({'context': frame['context']} if 'context' in frame else {}))
+            connection.enqueue({'type': 'receipt', **receipt})
+        except PermissionError:
+            raise
+        except Exception as error:
+            connection.enqueue({**self._error(error), 'message_id': frame.get('message_id'), 'session_id': target})
+
     async def handle(self, socket):
         if not self._running:
             await self._close(socket)
@@ -336,7 +276,6 @@ class WebSocketTransport:
             self._users[user_id] = self._users.get(user_id, 0) + 1
             counted_user = True
             session_id = hello.get('session_id')
-            await asyncio.wait_for(self.service.authorize(user_id, session_id), 10)
             after = hello.get('after_sequence', 0)
             connection = Connection(socket, user_id=user_id, session_id=session_id, token=hello.get('token'),
                                     handler=handler)
@@ -346,31 +285,7 @@ class WebSocketTransport:
                 raw = await socket.recv()
                 if raw is None:
                     break
-                frame = self._frame(raw)
-                try:
-                    target = frame.get('session_id', connection.session_id)
-                    await asyncio.wait_for(self._authorize_connection(connection, target), 10)
-                    if frame.get('type') == 'subscribe':
-                        await self.subscribe(connection, target, after=frame.get('after_sequence', 0), recent=frame.get('recent') is True)
-                        continue
-                    if frame.get('type') == 'unsubscribe':
-                        await self.unsubscribe(connection, target)
-                        continue
-                    if frame.get('type') != 'send':
-                        raise ValueError('Expected send frame')
-                    if any(key in frame for key in ('sender_id', 'user_id', 'sender_name', 'conversation_type')):
-                        raise ValueError('Identity is bound by resume')
-                    if target not in connection.sessions:
-                        raise ValueError('Subscribe to the conversation before sending')
-                    receipt = await self.service.submit(user_id, target, frame.get('message_id'), frame.get('text', ''),
-                                                        mentioned=frame.get('mentioned', False), reply_to=frame.get('reply_to'),
-                                                        attachments=frame.get('attachments'),
-                                                        **({'context': frame['context']} if 'context' in frame else {}))
-                    connection.queue.put_nowait({'type': 'receipt', **receipt})
-                except PermissionError:
-                    raise
-                except Exception as error:
-                    connection.queue.put_nowait({**self._error(error), 'message_id': frame.get('message_id'), 'session_id': target})
+                await self._handle_frame(connection, self._frame(raw))
         except asyncio.CancelledError:
             raise
         except Exception as error:

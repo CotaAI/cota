@@ -348,3 +348,72 @@ async def test_graceful_stop_finishes_active_turn_but_rejects_queued_input():
     assert await active == 'completed'
     assert queued.cancelled()
     assert runner.message_bus.is_closed
+
+
+async def test_startup_rollback_and_repeated_stop_close_plugin_once():
+    runner = ChannelRunner({}, None)
+    plugin = SimpleNamespace(start=AsyncMock(side_effect=ValueError('startup failed')), stop=AsyncMock())
+    runner.prepare_channels().channels['broken'] = plugin
+    with pytest.raises(ValueError, match='startup failed'):
+        await runner.start()
+    await runner.stop()
+    plugin.stop.assert_awaited_once()
+
+
+async def test_bus_delivery_waits_for_adapter_readiness():
+    bus = MessageBus()
+    manager = ChannelManager({}, bus)
+    entered, ready, sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def start():
+        entered.set()
+        await ready.wait()
+
+    channel = SimpleNamespace(start=start, stop=AsyncMock(), send=AsyncMock(side_effect=lambda _: sent.set()))
+    manager.channels = {'web': channel}
+    startup = asyncio.create_task(manager.start_all())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        await bus.publish_outbound(OutboundMessage('web', 'room', 'hi'))
+        await asyncio.sleep(.01)
+        channel.send.assert_not_awaited()
+        ready.set()
+        await startup
+        await asyncio.wait_for(sent.wait(), 1)
+    finally:
+        ready.set()
+        await startup
+        await manager.stop_all()
+
+
+async def test_transient_channels_do_not_poll_durable_store():
+    store = SimpleNamespace(due_deliveries=AsyncMock(return_value=[]))
+    manager = ChannelManager({}, MessageBus(), store)
+    manager.channels = {'web': SimpleNamespace(start=AsyncMock(), stop=AsyncMock())}
+    await manager.start_all()
+    await manager.stop_all()
+    store.due_deliveries.assert_not_awaited()
+
+
+async def test_cancelled_stop_waiter_does_not_restart_plugin_shutdown():
+    manager = ChannelManager({}, MessageBus())
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def stop():
+        closing.set()
+        await release.wait()
+
+    plugin = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(side_effect=stop))
+    manager.channels['test'] = plugin
+    await asyncio.gather(manager.start_all(), manager.start_all())
+    plugin.start.assert_awaited_once()
+    first = asyncio.create_task(manager.stop_all())
+    try:
+        await asyncio.wait_for(closing.wait(), 1)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    finally:
+        release.set()
+        await asyncio.gather(manager.stop_all(), manager.stop_all())
+    plugin.stop.assert_awaited_once()
