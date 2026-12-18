@@ -95,7 +95,7 @@ class Tool(ABC):
 
     @property
     def internal(self) -> bool:
-        """Internal tools bypass the user-configured allow/deny policy."""
+        """Internal tools bypass allow lists, but explicit denials still apply."""
         return False
 
     def for_execution(self, user_id: Optional[str]) -> "Tool":

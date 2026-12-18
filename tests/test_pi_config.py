@@ -119,3 +119,39 @@ def test_invalid_working_context_budget_fails_before_resources(value):
     from cota.config import validate_bot_config
     with pytest.raises(ValueError, match='trigger_tokens'):
         validate_bot_config({'dialogue': {'compaction': {'trigger_tokens': value}}})
+
+
+def test_knowledge_binding_revoked_on_source_change(mock_agent, tmp_path):
+    from cota.knowledge import KnowledgeSource
+    mock_agent.knowledge = KnowledgeSource('old', 'old', 'old', tmp_path, ())
+    turn = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    assert turn.extension_allowed('query_knowledge')
+    mock_agent.knowledge = KnowledgeSource('new', 'new', 'new', tmp_path, ())
+    assert not turn.extension_allowed('query_knowledge')
+    assert 'knowledge' not in turn.worker_options()
+    fresh = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    assert fresh.worker_options()['knowledge'] == {'guidance': 'new'}
+
+
+def test_image_binding_cannot_change_mid_turn(mock_agent):
+    endpoint = {'key': 'old', 'apibase': 'https://example.invalid', 'model': 'img'}
+    mock_agent._image_endpoints = {'image-generate': endpoint}
+    turn = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    assert turn.authorize_pi('image_generate')
+    endpoint['key'] = 'new'
+    assert not turn.authorize_pi('image_generate')
+    assert 'imageGenerate' not in turn.worker_options()
+    fresh = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    assert fresh.worker_options()['imageGenerate']['apiKey'] == 'new'
+
+
+def test_turn_rejects_a_different_registry_with_the_same_tool_name(mock_agent):
+    from cota.executor.tools import FunctionTool, ToolRegistry
+    old = mock_agent.get_tool_registry()
+    old.register(FunctionTool('report', 'old', {}, lambda: {}))
+    turn = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    assert turn.resolve('report').description == 'old'
+    mock_agent._tool_registry = ToolRegistry()
+    mock_agent._tool_registry.register(FunctionTool('report', 'new', {}, lambda: {}))
+    assert turn.resolve('report') is None
+    assert turn.schemas() == []

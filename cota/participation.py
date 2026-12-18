@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 
-from cota.endpoints import IMAGE_ENDPOINTS, image_available
+from cota.executor.tools.extensions import public_capabilities
 from cota.dst import DST
 from cota.llm.observation import model_purpose, model_trace, observe_model_call
 from cota.runtime.pi_bridge import PiBridge
@@ -126,24 +126,7 @@ class ParticipationJudge:
         if tracker.latest_user_event is None:
             return False
         skills = await self._catalog()
-        # Match the serving/group execution restrictions, with live policy checks
-        # on each decision. Capability metadata never grants tool authorization.
-        tools = [{'name': tool.name, 'description': tool.description}
-                 for tool in self.agent.get_tool_registry().get_allowed_tools()]
-        if self.agent.get_tool_registry().is_allowed('web_fetch'):
-            tools.append({'name': 'web_fetch', 'description': 'Fetch public URLs and return content as readable Markdown, pretty-printed JSON, or plain text.'})
-        images = getattr(self.agent, '_image_endpoints', {})
-        image_gen_config = images.get(IMAGE_ENDPOINTS['image_generate'])
-        if (image_available(image_gen_config)
-                and self.agent.get_tool_registry().is_allowed('image_generate')):
-            supports_refs = image_gen_config.get('supports_references', True)
-            tools.append({'name': 'image_generate', 'description':
-                'Generate an image from a text description, optionally using reference images for style or content guidance.'
-                if supports_refs else
-                'Generate an image from a text description.'})
-        if (image_available(images.get(IMAGE_ENDPOINTS['image_understand']))
-                and self.agent.get_tool_registry().is_allowed('image_understand')):
-            tools.append({'name': 'image_understand', 'description': 'Analyze an image using a vision model and return a textual description or answer.'})
+        tools = public_capabilities(self.agent)
         role = (self.agent.dialogue.get('prompt') or getattr(self.agent, 'description', None)
                 or 'A helpful group assistant.')
         prompt = (

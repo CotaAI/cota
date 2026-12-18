@@ -209,3 +209,15 @@ def test_server_factory_failure_releases_agent(tmp_path):
             pytest.raises(ValueError, match='invalid channel'):
         run(args)
     agent.cleanup.assert_awaited_once()
+
+
+async def test_explicit_knowledge_tool_needs_source_unless_denied(tmp_path):
+    write_bot(tmp_path, {'tools': {'allow': ['query_knowledge']}})
+    warnings = await check_bot(tmp_path)
+    assert len(warnings) == 1 and 'knowledge/KNOWLEDGE.md' in warnings[0]
+    write_bot(tmp_path, {'tools': {'allow': ['query_knowledge'], 'deny': ['query_knowledge']}})
+    assert not await check_bot(tmp_path)
+    write_bot(tmp_path, {'tools': {'allow': ['query_knowledge']}})
+    (tmp_path / 'knowledge').mkdir()
+    (tmp_path / 'knowledge/KNOWLEDGE.md').write_text('---\nname: notes\ndescription: Reference notes\n---\n')
+    assert not await check_bot(tmp_path)

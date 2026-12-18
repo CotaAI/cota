@@ -238,3 +238,34 @@ def test_constructor_accepts_minimal_agent_without_dialogue(attributes):
     from types import SimpleNamespace
     instance = judge(SimpleNamespace(**attributes))
     assert instance._bridge.node is None
+
+
+async def test_judge_sees_only_public_metadata_for_available_extensions(mock_agent, discovery, tmp_path):
+    from cota.executor.tools import ToolPolicy
+    from cota.knowledge import KnowledgeSource
+    from cota.runtime.pi_runtime import PiAgentRuntime
+
+    mock_agent.knowledge = KnowledgeSource('handbook', 'Refund procedures', 'PRIVATE_GUIDANCE', tmp_path, ())
+    mock_agent._image_endpoints = {
+        'image-generate': {'key': 'PRIVATE_KEY', 'apibase': 'https://private.invalid', 'model': 'img',
+                           'supports_references': False},
+        'image-understanding': {'key': '', 'apibase': 'https://private.invalid', 'model': 'vision'},
+    }
+    registry = mock_agent.get_tool_registry()
+    instance = judge(mock_agent)
+    for denied, expected in [([], {'query_knowledge', 'image_generate', 'web_fetch'}),
+                             (['query_knowledge', 'group:image'], {'web_fetch'})]:
+        registry.set_policy(ToolPolicy(deny=denied))
+        dst = tracker(mock_agent)
+        await instance.decide(dst)
+        request = mock_agent._llm_mock.generate_chat.call_args.kwargs
+        assert 'tools' not in request
+        system = request['messages'][0]['content']
+        catalog = json.loads(system.split('Capabilities (names and descriptions only):\n', 1)[1])
+        tools = {tool['name']: tool['description'] for tool in catalog['tools']}
+        assert tools.keys() == expected
+        assert ('Refund procedures' in system) == ('query_knowledge' in expected)
+        assert 'reference images' not in system
+        assert not any(private in system for private in ('PRIVATE_KEY', 'PRIVATE_GUIDANCE', 'private.invalid', str(tmp_path)))
+        turn = PiAgentRuntime(mock_agent, dst, dst.session_id)._tools
+        assert {t['name'] for t in turn.discover({}, has_resources=False) if t['available']} == expected

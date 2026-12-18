@@ -51,7 +51,7 @@ def resolve_agent_config(config, *, base_path='.'):
         _names(value, f'tools.{key}')
         if set(value) & NATIVE_TOOLS:
             raise ValueError('Configure Pi native tools through environment, not tools.allow/deny')
-    from cota.executor.tools.registry import ToolPolicy
+    from cota.executor.tools.policy import ToolPolicy
     policy = ToolPolicy(**tools)
     if not isinstance(config.get('channels', {}), dict):
         raise ValueError('channels must be an object')

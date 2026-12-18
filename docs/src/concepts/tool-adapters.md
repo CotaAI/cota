@@ -157,19 +157,28 @@ agent.get_tool_registry().register(FunctionTool(
 
 此例只返回固定测试数据。真实工具应自行校验业务身份和对象权限。工具可以返回普通业务数据，或使用 Pi 原生 `content` / `details` / `isError` 结果；runtime 保存执行结果并转换为模型内容。`ToolWrapper` 把普通执行异常变成失败结果，取消不会被吞掉。
 
-每轮执行通过 `for_execution(user_id)` 创建独立工具视图，避免并发会话互相覆盖用户绑定。需要额外共享状态的自定义工具应明确其并发与清理行为。
+每轮执行通过 `for_execution(user_id)` 创建独立工具视图，避免并发会话互相覆盖用户绑定。视图持有本轮的用户绑定和初始权限，原注册表负责关闭共享资源。清理视图不会关闭借用的工具客户端。
 
 旧插件若通过 `current_tool_input()` 获取发送路由，升级时将这段逻辑移入渠道的 `describe_send(trigger)`。渠道在这里读取已保存的触发消息，为 `send_message` 声明发送能力与目标。平台专属的聊天、线程和用户 ID 由渠道解析，普通 Python 工具只接收声明的业务参数。有关回复、附件与其他目标的示例，见[渠道插件](../development/channel-plugins.md)。
 
 ## 权限与可用性
 
-`ToolRegistry.get_allowed_tools()` 同时检查 `enabled` 与 `ToolPolicy`。普通工具的 deny 优先于 allow；省略 allow 表示不额外收窄。内置 `web_fetch`、`image_generate`、`image_understand`、`send_message` 与应用注册的自定义工具均受 allow/deny 控制。Pi 八个基础工具由 `environment` 决定，不受扩展工具的 allow/deny 控制；在这两个列表中填写基础工具名称会报配置错误。
+应用注册的工具由 `ToolRegistry.resolve(name)` 检查注册实例、启用状态和权限。`get_allowed_tools()` 以同样的规则列出可用工具。`get(name)` 用于查询注册对象，不做权限检查。SDK 需要代用户执行工具时，应在执行视图上调用 `resolve(name)`，返回 `None` 时停止调用。
 
-未知分组在配置读取时立即报错。应用工具可以在 Agent 加载后注册，因此具体工具名称在每轮创建 runtime 前校验；拼写错误和未注册的名称会明确报错，尚未调用模型。应用也可以在完成注册后主动调用 `agent.get_tool_registry().validate()` 做启动检查。注册名称只接受字母、数字、下划线、连字符，同名覆盖和占用 Pi/HTTP 保留名称立即拒绝；独立工具进程批量注册失败时不会留下部分工具。
+| 工具来源 | 可用条件 |
+| --- | --- |
+| Pi 原生工具 | 由执行环境和 Pi 的可用性检查决定，不能填入 `tools.allow/deny` |
+| `web_fetch`、`image_generate`、`image_understand`、`query_knowledge` | 策略允许，图片工具还需要对应端点，知识检索需要可用的知识源 |
+| 应用工具、子 Bot 和进程工具 | 当前注册对象与本轮绑定一致，工具已启用且策略允许 |
+| `send_message`、`schedule`、`get_app_context` | 结合本轮输入检查渠道能力、调度器或应用提供的上下文。调度需要显式授权 |
+
+普通工具省略 `allow` 时默认开放，`deny` 始终优先。`policy_guidance` 可以省略在允许列表中，显式拒绝仍然生效。显式允许 `query_knowledge` 却缺少 `knowledge/KNOWLEDGE.md` 时，`cota check` 会给出警告。
+
+未知分组在配置读取时立即报错。应用工具可以在 Agent 加载后注册，因此具体工具名称在每轮创建 runtime 前校验；拼写错误和未注册的名称会明确报错，尚未调用模型。应用也可以在完成注册后主动调用 `agent.get_tool_registry().validate()` 做启动检查。注册名称只接受字母、数字、下划线、连字符，禁止覆盖同名工具或占用原生工具、扩展工具和运行时工具的保留名称，包括兼容旧配置的 `send_files`。独立工具进程批量注册失败时不会留下部分工具。
 
 每轮开始在日志输出可用工具及缺失原因；Debug 的 Skills & Tools 在已有 `discovery.tools` 中统一显示来源（pi / cota / application）、可用状态与原因。执行环境仍在同一份运行元数据中。这是初始诊断清单，不参与授权和 DST 恢复；权限运行中改变后，具体模型请求实际拿到的工具以 Model Requests 为准，不新增 Event。
 
-读取某个 Skill 不会解锁工具。Policy guidance 不能授权新能力。runtime 在每次准备请求以及实际执行前重新检查许可，撤销权限后即使模型仍提出旧调用，也会被阻止。
+每次准备模型请求和执行调用前，Cota 都检查本轮初始权限和当前权限。读取 Skill 和查询 Policy 都不会扩大权限。运行期间如果替换 Agent 的知识源对象或修改图片端点，旧轮次会停止提供相应工具，新轮次使用更新后的资源。更新同一知识源内的笔记不影响绑定，检索时仍会读取当前文件。
 
 模型需要补充信息时直接回复问题，最终输出由 Cota 保存为 `bot_utter`，再经持久化 Channel 投递。用户记忆和 MCP 客户端默认不向模型注册相关工具。主 Bot 可在 `tools.allow` 中显式加入 [schedule](../components/scheduler.md)，只在可归属到具体用户的会话中管理定时任务。
 
@@ -184,13 +193,16 @@ client = SubprocessToolClient(
     ["/opt/my-tool/.venv/bin/python", "/opt/my-tool/server.py"],
     cwd="/opt/my-tool",
 )
-await agent.get_tool_registry().connect_process(client)
+registry = agent.get_tool_registry()
+await registry.connect_process(client)
 ```
 
-工具进程使用 Cota 的 `initialize` / `execute` / `shutdown` JSON-lines 协议，不是 MCP。依赖环境和启动命令由部署方准备；Cota 不因阅读 Skill 自动安装依赖或启动脚本。注册时不允许覆盖已有工具；`read`、`write`、`edit`、`bash`、`grep`、`find`、`ls`、`powershell`、`web_fetch`、`image_generate`、`image_understand`、`send_message` 和兼容旧配置的 `send_files` 都是保留名称，不论是否加载 Skill，业务扩展都不能占用它们。远程 schema 仍受正常工具权限控制。
+工具进程使用 Cota 的 `initialize` / `execute` / `shutdown` JSON-lines 协议。部署方准备依赖和启动命令，负责进程隔离和用户授权。读取 Skill 不会自动启动进程。Agent 退出时关闭自己注册的工具进程。[MCP 客户端](../components/mcp.md) 由接入方单独管理。
 
-同一进程的 RPC 顺序执行。超时、取消或协议故障后关闭进程，不自动重放可能已有副作用的调用；重新连接需显式创建客户端。Registry 清理会关闭它拥有的进程。工具进程本身不等于沙箱或用户权限边界。
+同一进程的 RPC 顺序执行。超时、取消或协议故障导致进程关闭后，工具会从可用清单中移除。Cota 不会自动重放可能产生副作用的调用。
 
-实现入口：`cota/executor/environment.py`、`cota/runtime/pi/tools.mjs`、`cota/executor/tools/base.py`、`cota/executor/tools/registry.py`、`cota/executor/tools/proxy.py`、`cota/executor/tool_process.py`。
+需要更换进程时，先 `await registry.disconnect_process(client)`，再用新客户端调用 `await registry.connect_process(new_client)`。断开时先撤下该进程注册的工具，再等待关闭。如果模型在请求中看到了旧的 `report`，返回时同名工具已被替换，当前轮会拒绝该调用。下一轮才会使用新工具。其他进程的工具可以继续使用。
+
+权限规则见 `cota/executor/tools/policy.py`，扩展工具可用性见 `cota/executor/tools/extensions.py`，注册与执行绑定见 `cota/executor/tools/registry.py` 和 `cota/runtime/pi_tools.py`。Pi 工具实现位于 `cota/runtime/pi/`。
 
 相关文档：[MCP](../components/mcp.md) · [Agent 配置](../configuration/agent.md) · [执行流程](execution-flow.md) · [Skills](../skills/overview.md)

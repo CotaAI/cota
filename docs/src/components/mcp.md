@@ -36,6 +36,6 @@ stdio 和远程客户端都使用 `MCPSessionOwner`。transport 与 session 上�
 
 独立使用客户端时在 `finally` 中 `await client.close()`，持有连接池时 `await pool.close_all()`。应用负责安排池的清理和关闭。
 
-实现入口：`cota/executor/mcp.py`、`cota/executor/mcp_remote.py`、`cota/executor/mcp_lifecycle.py`、`cota/executor/mcp_pool.py`。
+实现位于 `cota/executor/mcp/` 下的 `client.py`、`remote.py`、`lifecycle.py` 和 `pool.py`。
 
 相关文档：[Tool 适配](../concepts/tool-adapters.md) · [用户记忆](user_memory.md) · [Agent](../concepts/agent.md) · [能力边界](../concepts/roadmap.md)

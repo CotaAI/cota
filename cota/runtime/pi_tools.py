@@ -6,9 +6,9 @@ import logging
 
 from cota.channels.sending import SendCapabilities
 from cota.events import BotUtterEvent
-from cota.endpoints import IMAGE_ENDPOINTS, image_available
+from cota.endpoints import IMAGE_ENDPOINTS
 from cota.executor.environment import DEFAULT_DEPLOY, ExecutionEnvironment, NATIVE_TOOLS
-from cota.executor.tools.registry import PI_EXTENSION_TOOLS
+from cota.executor.tools.extensions import PI_EXTENSION_TOOLS, extension_available
 from cota.inputs import is_scheduled_session
 
 logger = logging.getLogger(__name__)
@@ -30,8 +30,10 @@ class TurnTools:
         if not isinstance(self.environment, ExecutionEnvironment):
             raise TypeError('Agent environment must be an ExecutionEnvironment')
         self._native_tools = set()
-        self._registry = agent.get_tool_registry().for_execution(dst.user_id)
+        self._source = agent.get_tool_registry()
+        self._registry = self._source.for_execution(dst.user_id)
         self.knowledge = getattr(agent, 'knowledge', None)
+        self._images = deepcopy(getattr(agent, '_image_endpoints', {}))
         self.files = (getattr(agent, 'files', None)
                       if agent.config_path or getattr(agent, '_files', None) is not None else None)
         self._schedule_tool = None
@@ -54,37 +56,38 @@ class TurnTools:
                 self.dst.execution_input, session_id=self.session_id, run_id=run_id,
                 scope='scheduled' if self._scheduled else 'group' if group else 'direct')
 
-    def _allowed_tools(self):
-        # Policy changes revoke tool access even during an active run.
-        registry = self.agent.get_tool_registry()
-        live_names = {tool.name for tool in registry.get_allowed_tools()}
-        tools = [tool for tool in self._registry.get_allowed_tools() if tool.name in live_names]
-        if (self._context_tool is not None and registry.is_allowed('get_app_context')
-                and self._registry.is_allowed('get_app_context')):
-            tools.append(self._context_tool)
-        if (self._schedule_tool is not None and self.agent.scheduler_enabled
-                and self._schedule_tool.scheduler is self.agent.scheduler
-                and registry.is_allowed('schedule') and self._registry.is_allowed('schedule')):
-            tools.append(self._schedule_tool)
-        return tools
-
     def resolve(self, name):
-        if name not in ('schedule', 'get_app_context') and self._registry.get(name) is None:
+        if self._source is not self.agent.get_tool_registry():
             return None
-        return next((tool for tool in self._allowed_tools() if tool.name == name), None)
+        if name == 'get_app_context':
+            return self._context_tool if self._registry.is_allowed(name) else None
+        if name == 'schedule':
+            if (self._schedule_tool is not None and self.agent.scheduler_enabled
+                    and self._schedule_tool.scheduler is self.agent.scheduler and self._registry.is_allowed(name)):
+                return self._schedule_tool
+            return None
+        return self._registry.resolve(name)
+
+    def _allowed_tools(self):
+        names = [*self._registry.list_tool_names(), 'get_app_context', 'schedule']
+        return [tool for name in names if (tool := self.resolve(name)) is not None]
 
     def _same_environment(self):
         return (getattr(self.agent, 'deploy', DEFAULT_DEPLOY) == self.deploy
                 and getattr(self.agent, 'environment', ExecutionEnvironment()) == self.environment)
 
     def extension_allowed(self, name):
-        if not (self._registry.is_allowed(name) and self.agent.get_tool_registry().is_allowed(name)):
+        if self._source is not self.agent.get_tool_registry():
             return False
+        if not extension_available(name, self._registry, knowledge=self.knowledge, images=self._images):
+            return False
+        # The worker was given the original resources. Changes take effect on a fresh turn.
         if name == 'query_knowledge':
-            return self.knowledge is not None
+            return self.knowledge is getattr(self.agent, 'knowledge', None)
         if name in IMAGE_ENDPOINTS:
-            return image_available(getattr(self.agent, '_image_endpoints', {}).get(IMAGE_ENDPOINTS[name]))
-        return name == 'web_fetch'
+            endpoint = IMAGE_ENDPOINTS[name]
+            return self._images[endpoint] == getattr(self.agent, '_image_endpoints', {}).get(endpoint)
+        return True
 
     def authorize_pi(self, name):
         return self._same_environment() and (name in self._native_tools or self.extension_allowed(name))
@@ -100,10 +103,7 @@ class TurnTools:
         return options
 
     def _image_endpoint_config(self, name):
-        endpoints = getattr(self.agent, '_image_endpoints', {})
-        config = endpoints.get(name)
-        if not image_available(config):
-            return None
+        config = self._images[name]
         result = {'apiKey': config['key'], 'baseUrl': config['apibase'], 'model': config['model'],
                   'type': config.get('type', 'openai'),
                   **{k: config[k] for k in ('size', 'quality', 'response_format') if k in config}}
@@ -194,12 +194,10 @@ class TurnTools:
                                     if caps.accepts_attachment(item))
 
     def send_schema(self):
-        if not self._same_environment():
+        if not self._same_environment() or self._source is not self.agent.get_tool_registry():
             return None
         full, files = self._registry.send_permissions()
-        live_full, live_files = self.agent.get_tool_registry().send_permissions()
-        full = full and live_full
-        files = files and live_files and self.files is not None
+        files = files and self.files is not None
         return self._send_capabilities.tool_schema(
             paths=files and self.environment.type == 'machine',
             file_ids=self._send_file_ids if full and files else (),

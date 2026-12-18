@@ -8,6 +8,7 @@ import yaml
 
 from cota.bot_loader import BotDefinition
 from cota.endpoints import IMAGE_ENDPOINTS
+from cota.executor.tools.extensions import extension_available
 from cota.evaluation.schema import load_cases
 from cota.runtime.pi_bridge import PiBridge
 
@@ -69,9 +70,15 @@ async def check_bot(root, parent=None):
     policy = bot.tools
     if bot.knowledge and not policy.is_allowed('query_knowledge'):
         warnings.append('已配置知识库，但 query_knowledge 未开放')
-    for tool, endpoint in IMAGE_ENDPOINTS.items():
-        if tool in (policy.allow or ()) and policy.is_allowed(tool) and endpoint not in bot.endpoints['llms']:
-            warnings.append(f'{tool} 缺少 endpoints.yml llms.{endpoint}')
+    models = bot.endpoints['llms']
+    for name in sorted(policy.allow or ()):
+        if not policy.is_allowed(name) or extension_available(name, policy, knowledge=bot.knowledge, images=models):
+            continue
+        if name == 'query_knowledge':
+            warnings.append('query_knowledge 缺少 knowledge/KNOWLEDGE.md')
+        elif name in IMAGE_ENDPOINTS and IMAGE_ENDPOINTS[name] not in models:
+            # Incomplete endpoints already have field-specific warnings.
+            warnings.append(f'{name} 缺少 endpoints.yml llms.{IMAGE_ENDPOINTS[name]}')
     for spec in bot.delegates:
         if not policy.is_allowed(spec.name):
             warnings.append(f'bots/{spec.name} 未被 tools 策略允许')

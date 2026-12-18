@@ -22,6 +22,10 @@ class ProxyTool(Tool):
         return self._schema['parameters']
 
     @property
+    def enabled(self):
+        return self._client.is_running
+
+    @property
     def category(self):
         return 'proxy'
 

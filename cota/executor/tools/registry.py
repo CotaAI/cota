@@ -1,124 +1,28 @@
-"""Tool registry and loader for PiAgentRuntime.
-
-Optional Python/process adapters only. Shipped HTTP is a Pi AgentTool.
-Access policy also applies to that externally defined tool.
-"""
-
+"""Application tool registration, per-user execution views and process ownership."""
+import asyncio
 from copy import deepcopy
 import logging
-import asyncio
-from typing import Dict, Optional, List, Set
 import re
 
-from .base import Tool
 from cota.executor.environment import NATIVE_TOOLS
+from .base import Tool
+from .extensions import PI_EXTENSION_TOOLS
+from .policy import ToolPolicy, TOOL_GROUPS as TOOL_GROUPS, _expand_groups as _expand_groups
 
 logger = logging.getLogger(__name__)
 
-PI_EXTENSION_TOOLS = {'web_fetch', 'image_generate', 'image_understand', 'query_knowledge'}
 # send_files remains a reserved policy name for existing deployments.
 RUNTIME_TOOLS = PI_EXTENSION_TOOLS | {'schedule', 'send_message', 'send_files', 'get_app_context'}
 
 
-# =============================================================================
-# Tool groups for optional adapters and the HTTP package
-# =============================================================================
-
-TOOL_GROUPS: Dict[str, List[str]] = {
-    "group:network": ["web_fetch"],
-    "group:image": ["image_generate", "image_understand"],
-    "group:all": [],
-}
-
-def _expand_groups(names: List[str]) -> Set[str]:
-    """Expand group references in a list of names.
-
-    E.g., ["group:network", "lookup"] -> {"web_fetch", "lookup"}
-    """
-    result = set()
-    for name in names:
-        if name.startswith("group:"):
-            if name not in TOOL_GROUPS:
-                raise ValueError(f'Unknown tool group: {name}')
-            group_tools = TOOL_GROUPS[name]
-            result.update(group_tools)
-        else:
-            result.add(name)
-    return result
-
-
-# =============================================================================
-# Tool Policy
-# =============================================================================
-
-class ToolPolicy:
-    """Tool access policy using allow/deny lists.
-
-    - deny wins over allow
-    - Supports group shortcuts (e.g., "group:network")
-    - None allow = allow ordinary tools; schedule always needs an individual opt-in
-
-    Example:
-        # Allow only network tools
-        policy = ToolPolicy(allow=["group:network"])
-
-        # Disable web fetch
-        policy = ToolPolicy(deny=["web_fetch"])
-
-        # Permit web fetch only
-        policy = ToolPolicy(allow=["web_fetch"])
-    """
-
-    def __init__(
-        self,
-        allow: Optional[List[str]] = None,
-        deny: Optional[List[str]] = None
-    ):
-        # group:all must also cover tools registered after policy construction.
-        self.allow_all = allow is not None and 'group:all' in allow
-        self.deny_all = deny is not None and 'group:all' in deny
-        self.allow = _expand_groups(allow) if allow is not None else None
-        self.deny = _expand_groups(deny) if deny else set()
-
-    def is_allowed(self, tool: "Tool") -> bool:
-        """Check if a tool is allowed by this policy.
-
-        Args:
-            tool: Python tool instance or the name of a Pi tool
-        """
-        tool_name = tool if isinstance(tool, str) else tool.name
-
-        # Deny wins over everything, including internal tools
-        if self.deny_all or tool_name in self.deny:
-            return False
-        if tool_name == 'schedule':
-            return self.allow is not None and 'schedule' in self.allow
-
-        # If allow is set, tool must be in allow list (internal tools pass)
-        if self.allow is not None and not self.allow_all:
-            if not isinstance(tool, str) and getattr(tool, 'internal', False):
-                return True
-            return tool_name in self.allow
-
-        return True
-
-
-# =============================================================================
-# Tool Registry
-# =============================================================================
-
 class ToolRegistry:
-    """Registry for managing tools.
-
-    Example:
-        registry = ToolRegistry()
-        registry.set_policy(ToolPolicy(deny=["web_fetch"]))
-        tools = registry.get_allowed_tools()
-    """
+    """The Agent owns registrations. Each execution borrows a private tool view."""
 
     def __init__(self):
-        self._tools: Dict[str, Tool] = {}
-        self._policy: Optional[ToolPolicy] = None
+        self._tools: dict[str, Tool] = {}
+        self._policy = ToolPolicy()
+        self._owner = None
+        self._originals = {}
         self._process_tools = {}
         self._process_lock = asyncio.Lock()
 
@@ -140,57 +44,61 @@ class ToolRegistry:
 
     def validate(self):
         """Check references after application setup, before starting a model run."""
-        if self._policy is not None:
-            referenced = (self._policy.allow or set()) | self._policy.deny
-            unknown = referenced - (self._tools.keys() | RUNTIME_TOOLS)
-            if unknown:
-                raise ValueError(f'Unknown configured tools: {", ".join(sorted(unknown))}')
+        referenced = (self._policy.allow or set()) | self._policy.deny
+        unknown = referenced - (self._tools.keys() | RUNTIME_TOOLS)
+        if unknown:
+            raise ValueError(f'Unknown configured tools: {", ".join(sorted(unknown))}')
 
-    def for_execution(self, user_id: Optional[str]) -> "ToolRegistry":
+    def for_execution(self, user_id: str | None) -> "ToolRegistry":
         """Bind tools and freeze the initial policy without taking ownership of clients."""
         self.validate()
         bound = ToolRegistry()
         bound._policy = deepcopy(self._policy)
-        bound._tools = {tool.name: tool.for_execution(user_id) for tool in self.list_tools()}
+        bound._owner = self
+        bound._originals = self._tools.copy()
+        bound._tools = {name: tool.for_execution(user_id) for name, tool in bound._originals.items()}
         return bound
 
-    def get(self, name: str) -> Optional[Tool]:
+    def get(self, name: str) -> Tool | None:
         """Get tool by name."""
         return self._tools.get(name)
 
-    def list_tools(self) -> List[Tool]:
+    def list_tools(self) -> list[Tool]:
         """List all tools."""
         return list(self._tools.values())
 
-    def list_tool_names(self) -> List[str]:
+    def list_tool_names(self) -> list[str]:
         """List all tool names."""
         return list(self._tools.keys())
 
     def set_policy(self, policy: ToolPolicy) -> None:
         """Set access policy."""
-        self._policy = policy
+        self._policy = policy or ToolPolicy()
 
     def is_allowed(self, name: str) -> bool:
         """Apply the same policy to Pi tools supplied outside the Python registry."""
-        return (name != 'schedule') if self._policy is None else self._policy.is_allowed(name)
+        return self._policy.is_allowed(name) and (self._owner is None or self._owner.is_allowed(name))
 
-    def get_allowed_tools(self) -> List[Tool]:
-        """Get enabled tools allowed by the Bot policy, independent of Skill reads."""
-        tools = self.list_tools()
-        if self._policy:
-            tools = [t for t in tools if self._policy.is_allowed(t)]
-        tools = [t for t in tools if t.enabled]
-        return tools
+    def resolve(self, name: str) -> Tool | None:
+        """Check policy and registration identity before exposing or calling a tool."""
+        tool = self.get(name)
+        if tool is None or not self._policy.is_allowed(tool) or not tool.enabled:
+            return None
+        if name in self._originals and self._owner.resolve(name) is not self._originals[name]:
+            return None
+        return tool
+
+    def get_allowed_tools(self) -> list[Tool]:
+        return [tool for name in self._tools if (tool := self.resolve(name)) is not None]
 
     def send_permissions(self) -> tuple[bool, bool]:
-        """Return (channel options, attachments), honoring legacy file-only policies."""
-        denied = self._policy.deny if self._policy else set()
-        full = self.is_allowed('send_message')
-        files = ('send_message' not in denied and 'send_files' not in denied
-                 and (full or self.is_allowed('send_files')))
-        return full, files
+        full, files = self._policy.send_permissions()
+        if self._owner is None:
+            return full, files
+        live_full, live_files = self._owner.send_permissions()
+        return full and live_full, files and live_files
 
-    async def connect_process(self, client) -> List[str]:
+    async def connect_process(self, client) -> list[str]:
         """Register an explicit tool server during Bot setup and own its shutdown.
 
         Remote tools follow normal ToolPolicy and cannot replace existing tools.
@@ -206,19 +114,17 @@ class ToolRegistry:
         client._registry_owner = self
         try:
             schemas = await client.start()
-            tools, names = [], set()
+            tools = {}
             for schema in schemas:
                 name = schema.get('name') if isinstance(schema, dict) else None
                 self._check_registration(name, schema.get('parameters') if isinstance(schema, dict) else None)
-                if name in names:
+                if name in tools:
                     raise ValueError(f'Tool {name} is already registered')
-                names.add(name)
-                tools.append(ProxyTool(schema, client))
-            # No await between validation and registration: no partial exposure.
-            for tool in tools:
-                self.register(tool)
+                tools[name] = ProxyTool(schema, client)
+            # Publish the validated batch atomically.
+            self._tools.update(tools)
             self._process_tools[client] = tools
-            return [tool.name for tool in tools]
+            return list(tools)
         except BaseException:
             try:
                 await client.shutdown()
@@ -234,17 +140,20 @@ class ToolRegistry:
     async def _disconnect_process(self, client):
         if client not in self._process_tools:
             return
+        # Stop advertising every capability before waiting for in-flight RPCs to drain.
+        for name, tool in self._process_tools.pop(client).items():
+            if self._tools.get(name) is tool:
+                self._tools.pop(name)
         try:
             await client.shutdown()
         finally:
-            for tool in self._process_tools.pop(client):
-                if self._tools.get(tool.name) is tool:
-                    self._tools.pop(tool.name)
             client._registry_owner = None
 
     async def cleanup(self) -> None:
         """Cleanup all tools."""
-        for tool in list(self._tools.values()):
+        for name, tool in list(self._tools.items()):
+            if name in self._originals:
+                continue
             try:
                 await tool.cleanup()
             except Exception as e:

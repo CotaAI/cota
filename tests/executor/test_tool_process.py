@@ -243,3 +243,69 @@ async def test_reserved_process_tool_rejection_is_atomic(process_client, name):
         await registry.connect_process(client)
     assert registry.list_tools() == []
     assert not client.is_running
+
+
+async def test_replacing_same_name_does_not_rebind_an_active_turn(mock_agent, process_client):
+    registry = mock_agent.get_tool_registry()
+    old = process_client(env={'REPORT_TOKEN': 'old'})
+    dst = DST('s', mock_agent)
+    dst.append_event(UserUtterEvent('report'))
+    dst.append_event(Event('run_started', {'input_event_id': dst.latest_user_event.event_id}, run_id='run'))
+    args = {'value': 7}
+    dst.append_event(Event('tool_started', {'tool_call_id': 'pending', 'tool': 'report', 'arguments': args}))
+    try:
+        await registry.connect_process(old)
+        await registry.connect_process(process_client(env={'TOOL_NAMES': 'other'}))
+        runtime = PiAgentRuntime(mock_agent, dst, 's')
+        assert runtime._tools.resolve('report') is not None
+        await registry.disconnect_process(old)
+        assert runtime._tools.resolve('report') is None
+        await registry.connect_process(process_client(env={'REPORT_TOKEN': 'new'}))
+        assert runtime._tools.resolve('report') is None
+        assert [t['function']['name'] for t in runtime._tools.schemas()] == ['other']
+        result = await runtime._requests.handle('tool', {'name': 'report', 'args': args, 'toolCallId': 'pending'})
+        assert result['isError'] and 'not allowed' in result['content'][0]['text']
+        fresh = PiAgentRuntime(mock_agent, dst, 's')
+        assert (await fresh._tools.resolve('report').execute(**args))['token'] == 'new'
+    finally:
+        await registry.cleanup()
+
+
+async def test_process_is_revoked_before_shutdown_waits(mock_agent, process_client, monkeypatch):
+    registry = mock_agent.get_tool_registry()
+    client = process_client()
+    await registry.connect_process(client)
+    turn = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+    entered, release = asyncio.Event(), asyncio.Event()
+    shutdown = client.shutdown
+
+    async def delayed_shutdown():
+        entered.set()
+        await release.wait()
+        await shutdown()
+
+    monkeypatch.setattr(client, 'shutdown', delayed_shutdown)
+    task = asyncio.create_task(registry.disconnect_process(client))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        assert turn.resolve('report') is None
+        assert not registry.get_allowed_tools()
+    finally:
+        release.set()
+        await task
+        await registry.cleanup()
+
+
+async def test_failed_process_is_no_longer_offered_to_models(mock_agent, process_client):
+    registry = mock_agent.get_tool_registry()
+    client = process_client(env={'BAD_ID': '1'})
+    try:
+        await registry.connect_process(client)
+        turn = PiAgentRuntime(mock_agent, DST('s', mock_agent), 's')._tools
+        with pytest.raises(ValueError, match='request id'):
+            await turn.resolve('report').execute(value=1)
+        assert not registry.get_allowed_tools()
+        assert turn.resolve('report') is None
+        assert turn.schemas() == []
+    finally:
+        await registry.cleanup()

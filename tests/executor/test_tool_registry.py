@@ -185,3 +185,31 @@ def test_policy_references_are_validated_after_application_registration(key):
         registry.validate()
     registry.register(_make_tool('lookup'))
     registry.validate()
+
+
+def test_execution_view_honors_revocation_without_expanding_its_initial_policy():
+    registry = ToolRegistry()
+    registry.register(_make_tool('one'))
+    registry.register(_make_tool('two'))
+    registry.set_policy(ToolPolicy(deny=['two']))
+    bound = registry.for_execution('alice')
+    registry.set_policy(ToolPolicy(deny=['one']))
+    assert not bound.get_allowed_tools()
+    assert [tool.name for tool in registry.get_allowed_tools()] == ['two']
+
+
+async def test_execution_view_cleanup_does_not_close_owner_resources():
+    registry = ToolRegistry()
+    closed = []
+    tool = _make_tool('shared')
+
+    async def close():
+        closed.append(True)
+
+    tool.cleanup = close
+    registry.register(tool)
+    bound = registry.for_execution('alice')
+    await bound.cleanup()
+    assert not closed
+    await registry.cleanup()
+    assert closed == [True]

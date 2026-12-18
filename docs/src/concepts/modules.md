@@ -32,7 +32,8 @@
 | Evaluation | `cota/evaluation/` | 独立执行对话验证、LLM Judge、进度、证据与报告、重评和版本对比；不向 Bot 注入评测要求，不自动优化 Bot |
 | 标注文件接口 | `cota/annotation_files.py`、`annotation_cli.py` | 对话导出为编辑草稿，导入校验成 Policy；不写人工标注 Event |
 | ExecutionEnvironment | `cota/executor/environment.py` | 可信 none/machine 环境绑定；不把 cwd 当作沙箱 |
-| Tool / ToolRegistry | `cota/executor/tools/` | 工具 schema、权限、执行期身份视图与结果；Skill 文本不授予权限 |
+| ToolPolicy / 扩展工具 | `cota/executor/tools/policy.py`、`extensions.py` | 解释允许和拒绝规则，检查扩展工具资源，生成群聊判断使用的能力摘要 |
+| Tool / ToolRegistry | `cota/executor/tools/base.py`、`registry.py` | 注册应用工具，绑定单轮用户身份，检查注册实例与权限，管理工具进程 |
 | MCP / 工具进程 | `cota/executor/mcp/`、`tool_process.py`、`tool_servers/` | 真实工具能力和独立依赖进程；负责连接与进程生命周期 |
 | UserMemory | `cota/executor/user_memory.py` | 按 user_id 的跨会话偏好；不同于 Store 的会话事件 |
 | LLM / Knowledge | `cota/llm/`、`knowledge/`、`retrieval/` | 模型适配与请求观察；只读知识源、query_knowledge 委派和 Policy 检索 |
